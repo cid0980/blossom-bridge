@@ -1,66 +1,202 @@
 package com.cid0980.workspacechat
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.os.Bundle
 import android.content.*
+import android.content.res.ColorStateList
+import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.view.*
+import android.view.inputmethod.EditorInfo
 import android.widget.*
+import java.text.SimpleDateFormat
+import java.util.*
 
+/** Chat-first screen inspired by Connect-win's ribbon/paper/rose palette. */
 class MainActivity : Activity() {
+    private val canvas = Color.rgb(250, 247, 244)
+    private val surface = Color.WHITE
+    private val ink = Color.rgb(38, 52, 74)
+    private val muted = Color.rgb(100, 113, 130)
+    private val blue = Color.rgb(72, 103, 145)
+    private val sky = Color.rgb(228, 240, 247)
+    private val rose = Color.rgb(252, 230, 234)
+    private val berry = Color.rgb(137, 75, 91)
+    private val green = Color.rgb(23, 100, 79)
     private lateinit var status: TextView
-    private lateinit var history: TextView
+    private lateinit var messages: LinearLayout
+    private lateinit var scroll: ScrollView
     private lateinit var input: EditText
+    private lateinit var menuButton: TextView
+    private var lastRevision = -1L
+    private val clock = SimpleDateFormat("h:mm a", Locale.getDefault())
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private fun dp(n: Int) = (resources.displayMetrics.density * n + .5f).toInt()
+    private fun bg(color: Int, radius: Int, border: Boolean = false) = GradientDrawable().apply {
+        setColor(color); cornerRadius = dp(radius).toFloat()
+        if (border) setStroke(dp(1), Color.rgb(232, 227, 223))
+    }
+    private fun label(text: String, size: Float, color: Int = ink, bold: Boolean = false) = TextView(this).apply {
+        this.text = text; textSize = size; setTextColor(color)
+        if (bold) typeface = Typeface.DEFAULT_BOLD
+    }
+    private fun row() = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+    private fun col() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     private val tick = object : Runnable {
         override fun run() {
-            status.text = "${ChatService.state}\nURL: ${ChatService.url ?: "Waiting for tunnel..."}\nUnread: ${ChatService.inbox?.pending() ?: 0}"
-            val rows = ChatService.inbox?.messages()
-            val text = buildString {
-                if (rows != null) for (i in 0 until rows.length()) {
-                    val m = rows.getJSONObject(i)
-                    append(if (m.getString("from") == "user") "You" else "Agent")
-                    append(": ").append(m.getString("text")).append("\n\n")
-                }
+            val online = ChatService.url != null
+            status.text = when {
+                online -> "●  Connected · ${ChatService.inbox?.pending() ?: 0} waiting"
+                ChatService.state == "Stopped" -> "○  Offline · messages saved"
+                else -> "◌  ${ChatService.state}"
             }
-            if (history.text.toString() != text) history.text = text
-            handler.postDelayed(this, 1000)
+            status.setTextColor(if (online) green else muted)
+            val inbox = ChatService.inbox
+            if (inbox != null && inbox.revision != lastRevision) {
+                lastRevision = inbox.revision; render(inbox)
+            }
+            handler.postDelayed(this, 850)
         }
     }
-    private fun button(title: String, action: () -> Unit) = Button(this).apply { text = title; setOnClickListener { action() } }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(22, 22, 22, 22) }
-        layout.addView(TextView(this).apply { text = "Workspace Live Chat"; textSize = 24f; setTypeface(null, Typeface.BOLD) })
-        status = TextView(this).apply { textSize = 15f }; layout.addView(status)
-        val buttons = LinearLayout(this)
-        buttons.addView(button("Start") { startForegroundService(Intent(this, ChatService::class.java)) })
-        buttons.addView(button("Stop") { startService(Intent(this, ChatService::class.java).setAction("stop")) })
-        layout.addView(buttons)
-        layout.addView(button("Copy URL") { copy("URL", ChatService.url) })
-        layout.addView(button("Copy token") { copy("Token", getSharedPreferences("settings", MODE_PRIVATE).getString("token", null)) })
-        layout.addView(TextView(this).apply { text = "Keep the token private. Share URL and token with your agent through a trusted channel. Quick Tunnel URLs may change after restart." })
-        val scroll = ScrollView(this)
-        history = TextView(this).apply { textSize = 16f; setTextIsSelectable(true) }
-        scroll.addView(history); layout.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        input = EditText(this).apply { hint = "Message to agent"; minLines = 2 }; layout.addView(input)
-        val actions = LinearLayout(this)
-        actions.addView(button("Send") { send(false) })
-        actions.addView(button("Urgent") { send(true) })
-        layout.addView(actions)
-        setContentView(layout)
+        window.statusBarColor = surface
+        window.navigationBarColor = canvas
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        val root = col().apply { setBackgroundColor(canvas) }
+        val head = row().apply { setPadding(dp(16), dp(11), dp(13), dp(11)); setBackgroundColor(surface) }
+        val avatar = label("W", 21f, blue, true).apply {
+            gravity = Gravity.CENTER; background = bg(sky, 16)
+        }
+        head.addView(avatar, LinearLayout.LayoutParams(dp(46), dp(46)))
+        val titles = col().apply { setPadding(dp(11), 0, 0, 0) }
+        titles.addView(label("Workspace Chat", 19f, ink, true))
+        status = label("○  Starting…", 12f, muted); titles.addView(status)
+        head.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
+        menuButton = label("⋯", 28f, blue, true).apply {
+            gravity = Gravity.CENTER; contentDescription = "Connection and settings"
+            setOnClickListener { connectionDialog() }
+        }
+        head.addView(menuButton, LinearLayout.LayoutParams(dp(44), dp(48)))
+        root.addView(head)
+        root.addView(View(this).apply { setBackgroundColor(Color.rgb(232, 227, 223)) }, LinearLayout.LayoutParams(-1, dp(1)))
+
+        scroll = ScrollView(this).apply { clipToPadding = false; fillViewport = true }
+        messages = col().apply { setPadding(dp(16), dp(19), dp(16), dp(18)) }
+        scroll.addView(messages)
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        val actions = row().apply { setPadding(dp(16), dp(4), dp(16), dp(2)) }
+        val urgent = label("⚡  Urgent", 13f, berry, true).apply {
+            gravity = Gravity.CENTER; background = bg(rose, 16); setPadding(dp(14), dp(9), dp(14), dp(9))
+            setOnClickListener { send(true) }
+        }
+        actions.addView(urgent)
+        actions.addView(label("Messages wait safely when offline", 12f, muted).apply {
+            gravity = Gravity.END; setPadding(dp(8), 0, 0, 0)
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        root.addView(actions)
+
+        val compose = row().apply {
+            background = bg(surface, 22, true)
+            setPadding(dp(14), dp(4), dp(5), dp(4))
+        }
+        input = EditText(this).apply {
+            hint = "Message your workspace agent…"; textSize = 15f
+            setTextColor(ink); setHintTextColor(muted); background = null
+            maxLines = 4; minHeight = dp(44)
+            filters = arrayOf(android.text.InputFilter.LengthFilter(2000))
+            imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
+        }
+        compose.addView(input, LinearLayout.LayoutParams(0, -2, 1f))
+        val send = label("➤", 24f, surface, true).apply {
+            background = bg(blue, 20); gravity = Gravity.CENTER
+            contentDescription = "Send message"; setOnClickListener { send(false) }
+        }
+        compose.addView(send, LinearLayout.LayoutParams(dp(42), dp(42)))
+        root.addView(compose, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(16), dp(5), dp(16), dp(13)) })
+        setContentView(root)
         if (android.os.Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
+        if (ChatService.state == "Stopped") startForegroundService(Intent(this, ChatService::class.java))
+    }
+    private fun render(inbox: Inbox) {
+        val atBottom = !scroll.canScrollVertically(1)
+        messages.removeAllViews()
+        val rows = inbox.messages()
+        if (rows.length() == 0) {
+            val welcome = col().apply {
+                background = bg(surface, 18, true)
+                setPadding(dp(19), dp(17), dp(19), dp(17))
+            }
+            welcome.addView(label("Your workspace, one conversation away", 17f, ink, true))
+            welcome.addView(label("Send an instruction here while the agent is working. It will check for new messages between steps. To restart a finished Arena turn, say ‘resume’ there.", 14f, muted).apply { setPadding(0, dp(9), 0, 0) })
+            messages.addView(welcome)
+        }
+        var lastDay = ""
+        val date = SimpleDateFormat("EEE, d MMM", Locale.getDefault())
+        for (i in 0 until rows.length()) {
+            val m = rows.getJSONObject(i)
+            val dateText = date.format(Date(m.getLong("time_ms")))
+            if (dateText != lastDay) {
+                lastDay = dateText
+                messages.addView(label(dateText, 12f, muted, true).apply {
+                    gravity = Gravity.CENTER; setPadding(0, dp(5), 0, dp(7))
+                })
+            }
+            val agent = m.getString("from") == "agent"
+            val line = row().apply { gravity = if (agent) Gravity.START else Gravity.END }
+            if (agent) line.addView(label("W", 14f, blue, true).apply {
+                background = bg(sky, 11); gravity = Gravity.CENTER
+            }, LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(8) })
+            val bubble = col().apply {
+                background = bg(if (agent) surface else rose, 18, agent)
+                setPadding(dp(14), dp(10), dp(14), dp(9))
+            }
+            bubble.addView(label(m.getString("text"), 15f).apply { maxWidth = dp(265); setTextIsSelectable(true) })
+            val footer = (if (m.optBoolean("urgent")) "⚡ Urgent  ·  " else "") + clock.format(Date(m.getLong("time_ms"))) +
+                (if (!agent) if (m.optBoolean("acknowledged")) "  ·  Read ✓✓" else "  ·  Pending" else "")
+            bubble.addView(label(footer, 11f, if (agent) muted else berry).apply {
+                setPadding(0, dp(5), 0, 0); gravity = Gravity.END
+            })
+            line.addView(bubble, LinearLayout.LayoutParams(-2, -2))
+            messages.addView(line, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+        }
+        if (atBottom) scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
     }
     private fun send(urgent: Boolean) {
-        val text = input.text.toString()
-        if (text.isBlank()) return
-        try { ChatService.inbox?.add("user", text, urgent) ?: Toast.makeText(this, "Start service first", Toast.LENGTH_SHORT).show(); input.text.clear() }
-        catch (e: Exception) { Toast.makeText(this, e.message, Toast.LENGTH_SHORT).show() }
+        val text = input.text.toString().trim()
+        if (text.isEmpty()) { Toast.makeText(this, "Write a message first", Toast.LENGTH_SHORT).show(); return }
+        try {
+            val inbox = ChatService.inbox ?: throw IllegalStateException("Starting service; try again")
+            inbox.add("user", text, urgent)
+            input.text.clear()
+        } catch (e: Exception) { Toast.makeText(this, e.message ?: "Could not send", Toast.LENGTH_SHORT).show() }
     }
     private fun copy(label: String, value: String?) {
-        if (value == null) return
-        (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(ClipData.newPlainText(label, value))
+        if (value == null) { Toast.makeText(this, "$label not ready", Toast.LENGTH_SHORT).show(); return }
+        (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+            .setPrimaryClip(ClipData.newPlainText(label, value))
         Toast.makeText(this, "$label copied", Toast.LENGTH_SHORT).show()
+    }
+    private fun connectionDialog() {
+        val url = ChatService.url ?: "Waiting for Cloudflare…"
+        val token = getSharedPreferences("settings", MODE_PRIVATE).getString("token", null)
+        val details = col().apply { setPadding(dp(24), dp(12), dp(24), 0) }
+        details.addView(label("${ChatService.state}\n$url", 14f).apply { setTextIsSelectable(true) })
+        details.addView(label("The URL may change after a restart. Keep the token private; never post it in the public repo.", 13f, muted).apply { setPadding(0, dp(15), 0, dp(5)) })
+        AlertDialog.Builder(this).setTitle("Connection details").setView(details)
+            .setPositiveButton("Copy URL") { _, _ -> copy("URL", ChatService.url) }
+            .setNeutralButton("Copy token") { _, _ -> copy("Token", token) }
+            .setNegativeButton("Close", null).show()
+        // Start/stop are deliberately separate from the primary chat composer.
+        menuButton.setOnLongClickListener {
+            AlertDialog.Builder(this).setItems(arrayOf("Start bridge", "Stop bridge")) { _, choice ->
+                if (choice == 0) startForegroundService(Intent(this, ChatService::class.java))
+                else startService(Intent(this, ChatService::class.java).setAction("stop"))
+            }.show(); true
+        }
     }
     override fun onResume() { super.onResume(); handler.post(tick) }
     override fun onPause() { handler.removeCallbacks(tick); super.onPause() }
