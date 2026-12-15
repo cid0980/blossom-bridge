@@ -80,7 +80,7 @@ class MainActivity : Activity() {
         }
         head.addView(avatar, LinearLayout.LayoutParams(dp(46), dp(46)))
         val titles = col().apply { setPadding(dp(11), 0, 0, 0) }
-        titles.addView(label("Workspace Chat", 19f, ink, true))
+        titles.addView(label("Blossom Bridge", 19f, ink, true))
         status = label("○  Starting…", 12f, muted); titles.addView(status)
         head.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
         menuButton = label("⋯", 28f, blue, true).apply {
@@ -91,12 +91,12 @@ class MainActivity : Activity() {
         root.addView(head)
         root.addView(View(this).apply { setBackgroundColor(Color.rgb(232, 227, 223)) }, LinearLayout.LayoutParams(-1, dp(1)))
 
+        activityCard = col().apply { visibility = View.GONE }
+        root.addView(activityCard)
         scroll = ScrollView(this).apply { clipToPadding = false; isFillViewport = true }
         messages = col().apply { setPadding(dp(16), dp(19), dp(16), dp(18)) }
         scroll.addView(messages)
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        activityCard = col().apply { visibility = View.GONE }
-        root.addView(activityCard)
 
         val actions = row().apply { setPadding(dp(16), dp(4), dp(16), dp(2)) }
         val urgent = label("Urgent", 13f, berry, true).apply {
@@ -206,21 +206,17 @@ class MainActivity : Activity() {
         activityCard.removeAllViews()
         activityCard.visibility = if (working) View.VISIBLE else View.GONE
         if (!working) return
-        val panel = row().apply {
-            background = bg(sky, 17)
-            setPadding(dp(9), dp(8), dp(12), dp(8))
+        val summary = ChatService.agentMessage.ifBlank { "Working on your request" }
+        val line = label("Agent working · $summary", 12f, blue, true).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            background = bg(sky, 9)
+            setPadding(dp(12),dp(7),dp(12),dp(7))
+            contentDescription = "Agent working: $summary"
         }
-        panel.addView(ImageView(this).apply {
-            setImageResource(R.drawable.character_working)
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            background = bg(surface, 13); clipToOutline = true
-            contentDescription = "Assistant working with a notebook"
-        }, LinearLayout.LayoutParams(dp(118), dp(118)))
-        val words = col().apply { setPadding(dp(10), 0, 0, 0) }
-        words.addView(label("Agent working", 14f, blue, true))
-        words.addView(label(ChatService.agentMessage.ifBlank { "Checking your workspace…" }, 13f, muted).apply { maxLines = 2 })
-        panel.addView(words, LinearLayout.LayoutParams(0, -2, 1f))
-        activityCard.addView(panel, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(16), dp(3), dp(16), dp(5)) })
+        activityCard.addView(line, LinearLayout.LayoutParams(-1,-2).apply {
+            setMargins(dp(16),dp(4),dp(16),dp(2))
+        })
     }
     private fun send(urgent: Boolean) {
         val text = input.text.toString().trim()

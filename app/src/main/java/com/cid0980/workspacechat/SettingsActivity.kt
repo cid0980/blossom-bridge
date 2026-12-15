@@ -61,7 +61,7 @@ class SettingsActivity : Activity() {
             if(url==null || token==null) { notice("Bridge not connected yet");return@action }
             val value="URL: $url\nToken: $token"
             (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager)
-                .setPrimaryClip(ClipData.newPlainText("Workspace Chat connection",value))
+                .setPrimaryClip(ClipData.newPlainText("Blossom Bridge connection",value))
             notice("Connection copied. Clear clipboard after sharing.")
         }
         action("Bridge status", "${ChatService.state} · ${ChatService.url ?: "Waiting for tunnel"}") {
@@ -90,7 +90,7 @@ class SettingsActivity : Activity() {
         action("Check for update", "Android will ask before installing; no silent updates") {checkUpdate()}
         section("About", "Chat bridge only · no Accessibility, overlay, camera, SMS, or broad storage control.")
         val version=packageManager.getPackageInfo(packageName,0)
-        column.addView(text("Workspace Chat · v${version.versionName} (${version.longVersionCode})\nDeveloper: cid0980\nSource: github.com/cid0980/workspace-live-chat",13f,muted))
+        column.addView(text("Blossom Bridge · v${version.versionName} (${version.longVersionCode})\nDeveloper: cid0980\nSource: github.com/cid0980/workspace-live-chat",13f,muted))
     }
     private fun selectFolder() {
         val intent=Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
@@ -115,12 +115,12 @@ class SettingsActivity : Activity() {
         notice("Checking release in background…")
         Thread {
             try {
-                val url=URL("https://github.com/cid0980/workspace-live-chat/releases/latest/download/Workspace-Chat-arm64.apk")
+                val url=URL("https://github.com/cid0980/workspace-live-chat/releases/latest/download/Blossom-Bridge-arm64.apk")
                 val connection=(url.openConnection() as HttpURLConnection).apply {
                     connectTimeout=15000;readTimeout=30000;instanceFollowRedirects=true
                 }
                 require(connection.responseCode==200) {"Download failed: HTTP ${connection.responseCode}"}
-                val file=File(cacheDir,"updates/Workspace-Chat-arm64.apk")
+                val file=File(cacheDir,"updates/Blossom-Bridge-arm64.apk")
                 file.parentFile?.mkdirs()
                 connection.inputStream.use { input -> file.outputStream().use { output ->
                     val buf=ByteArray(32768);var size=0L
@@ -143,11 +143,11 @@ class SettingsActivity : Activity() {
         }.start()
     }
     private fun install(file:File,version:String) {
-        AlertDialog.Builder(this).setTitle("Install Workspace Chat $version?")
+        AlertDialog.Builder(this).setTitle("Install Blossom Bridge $version?")
             .setMessage("The APK signature matches this app. Android will ask you to approve the update.")
             .setNegativeButton("Not now",null).setPositiveButton("Continue") { _,_->
                 if(!packageManager.canRequestPackageInstalls()) {
-                    notice("Allow installs from Workspace Chat, then tap Check for update again")
+                    notice("Allow installs from Blossom Bridge, then tap Check for update again")
                     startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:$packageName")))
                     return@setPositiveButton
                 }

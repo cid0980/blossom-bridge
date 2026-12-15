@@ -64,7 +64,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Workspace-Chat-arm64-release
+          name: Blossom-Bridge-arm64-release
           retention-days: 1
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
@@ -72,20 +72,23 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp app/build/outputs/apk/release/app-release.apk Workspace-Chat-arm64.apk
-          gh release view latest >/dev/null 2>&1 || gh release create latest --title "Workspace Chat · Latest release" --notes "Release-signed APK. Android requires confirmation to install updates."
+          cp app/build/outputs/apk/release/app-release.apk Blossom-Bridge-arm64.apk
+          gh release view latest >/dev/null 2>&1 || gh release create latest --title "Blossom Bridge · Latest release" --notes "Release-signed APK. Android requires confirmation to install updates."
+          gh release upload latest Blossom-Bridge-arm64.apk --clobber
+          # Keep the old URL as an update alias for already-installed versions.
+          cp Blossom-Bridge-arm64.apk Workspace-Chat-arm64.apk
           gh release upload latest Workspace-Chat-arm64.apk --clobber
       - name: Remove signing key
         if: always()
         run: rm -f "$RUNNER_TEMP/workspace-chat.p12"
 
-      - name: Retain only two recent Workspace Chat APK artifacts
+      - name: Retain only two recent Blossom Bridge APK artifacts
         if: success()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           # Leave unrelated artifacts alone. Keep only the two newest APK artifacts, including old debug builds.
-          gh api --paginate "repos/${{ github.repository }}/actions/artifacts?per_page=100" --jq '.artifacts[] | select(.name == "Workspace-Chat-arm64-release" or .name == "workspace-live-chat-debug-apk") | [.id, .created_at] | @tsv' \
+          gh api --paginate "repos/${{ github.repository }}/actions/artifacts?per_page=100" --jq '.artifacts[] | select(.name == "Blossom-Bridge-arm64-release" or .name == "Workspace-Chat-arm64-release" or .name == "workspace-live-chat-debug-apk") | [.id, .created_at] | @tsv' \
             | sort -k2,2r | tail -n +3 | cut -f1 | while read -r artifact_id; do
                 test -n "$artifact_id" && gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$artifact_id"
               done
