@@ -14,6 +14,8 @@ class ChatService : Service() {
         @Volatile var url: String? = null
         @Volatile var state = "Stopped"
         @Volatile var inbox: Inbox? = null
+        @Volatile var agentState = "idle"
+        @Volatile var agentMessage = ""
         const val PORT = 8765
     }
     private var server: ChatServer? = null

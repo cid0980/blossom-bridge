@@ -23,6 +23,15 @@ class ChatServer(private val inbox: Inbox, private val token: String) : NanoHTTP
             } else JSONObject()
             val out = when ("$method $path") {
                 "GET /health" -> JSONObject().put("ok", true).put("pending", inbox.pending())
+                "GET /agent/status" -> JSONObject().put("state", ChatService.agentState).put("message", ChatService.agentMessage)
+                "POST /agent/status" -> {
+                    val state = body.getString("state")
+                    require(state in setOf("working", "idle", "paused"))
+                    val message = body.optString("message", "").take(160)
+                    ChatService.agentState = state
+                    ChatService.agentMessage = message
+                    JSONObject().put("state", state).put("message", message)
+                }
                 "GET /chat/history" -> JSONObject().put("messages", inbox.messages(session.parameters["after"]?.firstOrNull()?.toLongOrNull() ?: 0L))
                 "GET /chat/unread" -> JSONObject().put("messages", inbox.messages(unreadOnly = true))
                 "POST /chat/ack" -> {

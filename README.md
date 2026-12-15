@@ -7,6 +7,7 @@ A minimal Android chat inbox for a workspace agent. No accessibility, screen cap
 Set `BRIDGE_URL` to the URL shown in the app and `BRIDGE_TOKEN` to the copied token. Use `Authorization: Bearer <token>` on every request. The HTTPS URL is temporary and changes on tunnel restart.
 
 - `GET /health`: pending-message count.
+- `GET /agent/status` and `POST /agent/status` with `{"state":"working","message":"Checking the project"}`: show a small working-pose status card; set state to `idle` when done. This is a display status, not an autonomous worker.
 - `GET /chat/unread`: unacknowledged user messages.
 - `POST /chat/listen` with `{"after":0,"timeout_ms":20000}`: bounded long-poll, returns unacknowledged user messages newer than `after` (max 25 seconds).
 - `POST /chat/ack` with `{"ids":[1]}`: mark user messages acknowledged **after reading** them.

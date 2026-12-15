@@ -18,16 +18,18 @@ import java.util.*
 class MainActivity : Activity() {
     private val canvas = Color.rgb(250, 247, 244)
     private val surface = Color.WHITE
-    private val ink = Color.rgb(38, 52, 74)
-    private val muted = Color.rgb(100, 113, 130)
-    private val blue = Color.rgb(72, 103, 145)
-    private val sky = Color.rgb(228, 240, 247)
-    private val rose = Color.rgb(252, 230, 234)
-    private val berry = Color.rgb(137, 75, 91)
+    private val ink = Color.rgb(55, 58, 78)
+    private val muted = Color.rgb(111, 106, 122)
+    private val blue = Color.rgb(95, 117, 151)
+    private val sky = Color.rgb(225, 232, 241)
+    private val rose = Color.rgb(246, 225, 232)
+    private val berry = Color.rgb(148, 87, 111)
     private val green = Color.rgb(23, 100, 79)
     private lateinit var status: TextView
     private lateinit var messages: LinearLayout
     private lateinit var scroll: ScrollView
+    private lateinit var activityCard: LinearLayout
+    private var lastActivityKey = ""
     private lateinit var input: EditText
     private lateinit var menuButton: TextView
     private var lastRevision = -1L
@@ -57,6 +59,7 @@ class MainActivity : Activity() {
             if (inbox != null && inbox.revision != lastRevision) {
                 lastRevision = inbox.revision; render(inbox)
             }
+            renderActivity()
             handler.postDelayed(this, 850)
         }
     }
@@ -90,6 +93,8 @@ class MainActivity : Activity() {
         messages = col().apply { setPadding(dp(16), dp(19), dp(16), dp(18)) }
         scroll.addView(messages)
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        activityCard = col().apply { visibility = View.GONE }
+        root.addView(activityCard)
 
         val actions = row().apply { setPadding(dp(16), dp(4), dp(16), dp(2)) }
         val urgent = label("⚡  Urgent", 13f, berry, true).apply {
@@ -130,11 +135,18 @@ class MainActivity : Activity() {
         val rows = inbox.messages()
         if (rows.length() == 0) {
             val welcome = col().apply {
-                background = bg(surface, 18, true)
-                setPadding(dp(19), dp(17), dp(19), dp(17))
+                background = bg(surface, 20, true)
+                clipToOutline = true
             }
-            welcome.addView(label("Your workspace, one conversation away", 17f, ink, true))
-            welcome.addView(label("Send an instruction here while the agent is working. It will check for new messages between steps. To restart a finished Arena turn, say ‘resume’ there.", 14f, muted).apply { setPadding(0, dp(9), 0, 0) })
+            welcome.addView(ImageView(this).apply {
+                setImageResource(R.drawable.character_welcome)
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                contentDescription = "Your assistant greeting you among cherry blossoms"
+            }, LinearLayout.LayoutParams(-1, dp(360)))
+            val copy = col().apply { setPadding(dp(18), dp(12), dp(18), dp(17)) }
+            copy.addView(label("A little space to create together", 17f, ink, true))
+            copy.addView(label("Send a message while your agent works. Your chat stays here; when Arena finishes a turn, say ‘resume’ there to continue.", 14f, muted).apply { setPadding(0, dp(7), 0, 0) })
+            welcome.addView(copy)
             messages.addView(welcome)
         }
         var lastDay = ""
@@ -170,6 +182,30 @@ class MainActivity : Activity() {
             messages.addView(line, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
         }
         if (atBottom) scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+    }
+    private fun renderActivity() {
+        val working = ChatService.agentState == "working"
+        val key = "${ChatService.agentState}:${ChatService.agentMessage}"
+        if (key == lastActivityKey) return
+        lastActivityKey = key
+        activityCard.removeAllViews()
+        activityCard.visibility = if (working) View.VISIBLE else View.GONE
+        if (!working) return
+        val panel = row().apply {
+            background = bg(sky, 17)
+            setPadding(dp(9), dp(8), dp(12), dp(8))
+        }
+        panel.addView(ImageView(this).apply {
+            setImageResource(R.drawable.character_working)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = bg(surface, 13); clipToOutline = true
+            contentDescription = "Assistant working with a notebook"
+        }, LinearLayout.LayoutParams(dp(64), dp(65)))
+        val words = col().apply { setPadding(dp(10), 0, 0, 0) }
+        words.addView(label("✦  Agent working", 14f, blue, true))
+        words.addView(label(ChatService.agentMessage.ifBlank { "Checking your workspace…" }, 13f, muted).apply { maxLines = 2 })
+        panel.addView(words, LinearLayout.LayoutParams(0, -2, 1f))
+        activityCard.addView(panel, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(16), dp(3), dp(16), dp(5)) })
     }
     private fun send(urgent: Boolean) {
         val text = input.text.toString().trim()
