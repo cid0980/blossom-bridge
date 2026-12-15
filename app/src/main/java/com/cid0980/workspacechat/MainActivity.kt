@@ -67,8 +67,11 @@ class MainActivity : Activity() {
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         val root = col().apply { setBackgroundColor(canvas) }
         val head = row().apply { setPadding(dp(16), dp(11), dp(13), dp(11)); setBackgroundColor(surface) }
-        val avatar = label("W", 21f, blue, true).apply {
-            gravity = Gravity.CENTER; background = bg(sky, 16)
+        val avatar = ImageView(this).apply {
+            setImageResource(R.drawable.workspace_avatar)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = bg(sky, 16); clipToOutline = true
+            contentDescription = "Workspace assistant avatar"
         }
         head.addView(avatar, LinearLayout.LayoutParams(dp(46), dp(46)))
         val titles = col().apply { setPadding(dp(11), 0, 0, 0) }
@@ -147,8 +150,11 @@ class MainActivity : Activity() {
             }
             val agent = m.getString("from") == "agent"
             val line = row().apply { gravity = if (agent) Gravity.START else Gravity.END }
-            if (agent) line.addView(label("W", 14f, blue, true).apply {
-                background = bg(sky, 11); gravity = Gravity.CENTER
+            if (agent) line.addView(ImageView(this).apply {
+                setImageResource(R.drawable.workspace_avatar)
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                background = bg(sky, 11); clipToOutline = true
+                contentDescription = "Workspace assistant"
             }, LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(8) })
             val bubble = col().apply {
                 background = bg(if (agent) surface else rose, 18, agent)
