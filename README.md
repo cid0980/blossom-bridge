@@ -20,6 +20,10 @@ Set `BRIDGE_URL` to the URL shown in the app and `BRIDGE_TOKEN` to the copied to
 
 The agent checks between workspace operations; the bridge does **not** cause Arena to start a turn or interrupt a currently running tool call. Urgent messages are labeled but do not automatically stop a workspace process. When Arena ends, send “resume” in Arena to have the agent check the inbox again. Never put a token in a URL or source file. Do not grant workspace execution privileges to untrusted people holding the token.
 
+## Tunnel diagnostics
+
+On Android, Cloudflared may log `permission denied` for `/proc/sys/net/ipv4/ping_group_range`. This only disables its optional ICMP proxy; it is not proof that the HTTPS tunnel failed. The app reports connected only after Cloudflared registers an edge connection and provides a Quick Tunnel URL. It selects an IPv4 edge, starts with automatic protocol selection, applies a 30-second edge-registration watchdog, and falls back to HTTP/2 after two automatic runs without registration.
+
 ## APK
 
 GitHub Actions builds an arm64 release APK under **Actions → Build release APK → Artifacts** and publishes the latest successful release APK at https://github.com/cid0980/workspace-live-chat/releases/latest/download/Blossom-Bridge-arm64.apk. Release signing uses GitHub Actions secrets; never commit the signing key. Keep a secure backup of the keystore and its password for future updates. Tunnel implementation follows the Android DNS patch from Connect-win and compiles cloudflared 2026.10.7 in CI. Keep the app running with its foreground notification; Android may still stop it under battery restrictions.
