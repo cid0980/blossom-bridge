@@ -2,6 +2,7 @@ package com.cid0980.workspacechat
 
 import android.app.*
 import android.content.*
+import android.net.ConnectivityManager
 import android.os.*
 import android.util.Base64
 import java.io.File
@@ -84,6 +85,19 @@ class ChatService : Service() {
         }
         return file
     }
+    private fun androidDnsServers(): String {
+        return try {
+            val manager = getSystemService(ConnectivityManager::class.java) ?: return ""
+            val network = manager.activeNetwork ?: return ""
+            manager.getLinkProperties(network)?.dnsServers
+                ?.mapNotNull { address -> address.hostAddress?.takeIf { it.isNotBlank() } }
+                ?.distinct()
+                ?.joinToString(",")
+                .orEmpty()
+        } catch (_: SecurityException) {
+            ""
+        }
+    }
     private fun tunnelLoop() {
         while (active) {
             try {
@@ -92,6 +106,7 @@ class ChatService : Service() {
                 check(binary.exists()) { "Tunnel binary missing" }
                 val cmd = listOf(binary.absolutePath, "tunnel", "--no-autoupdate", "--protocol", "http2", "--url", "http://127.0.0.1:$PORT")
                 val p = ProcessBuilder(cmd).redirectErrorStream(true).apply {
+                    environment()["CONNECTWIN_DNS"] = androidDnsServers()
                     environment()["SSL_CERT_FILE"] = caFile().absolutePath
                     environment()["TUNNEL_METRICS"] = "127.0.0.1:0"
                 }.start()

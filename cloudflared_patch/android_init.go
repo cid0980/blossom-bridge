@@ -4,47 +4,99 @@ import (
 	"context"
 	"net"
 	"os"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
-// Android has no /etc/resolv.conf, causing Go's pure-Go resolver to fall back
-// to 127.0.0.1:53 (connection refused). Connect-win passes the active network's
-// DNS servers + public fallbacks via CONNECTWIN_DNS, and exports AndroidCAStore
-// root certificates to SSL_CERT_FILE so cloudflared works on Wi-Fi & 4G/5G.
+// normalizeDNSServer converts an IP address from Android's LinkProperties into
+// the host:port form net.Dialer requires. Android may supply bare IPv4, bare
+// IPv6 (including scoped link-local IPv6), or an address with an explicit port.
+func normalizeDNSServer(raw string) string {
+	server := strings.TrimSpace(raw)
+	if server == "" {
+		return ""
+	}
+	if strings.HasPrefix(server, "[") && strings.HasSuffix(server, "]") {
+		server = server[1 : len(server)-1]
+	}
+	if host, port, err := net.SplitHostPort(server); err == nil {
+		portNumber, portErr := strconv.Atoi(strings.TrimSpace(port))
+		if !validDNSIP(host) || portErr != nil || portNumber < 1 || portNumber > 65535 {
+			return ""
+		}
+		return net.JoinHostPort(host, strconv.Itoa(portNumber))
+	}
+	if !validDNSIP(server) {
+		return ""
+	}
+	return net.JoinHostPort(server, "53")
+}
+
+func validDNSIP(host string) bool {
+	address := host
+	if zone := strings.LastIndex(address, "%"); zone >= 0 {
+		if zone == 0 || zone == len(address)-1 {
+			return false
+		}
+		address = address[:zone]
+		ip := net.ParseIP(address)
+		return ip != nil && ip.To4() == nil
+	}
+	return net.ParseIP(address) != nil
+}
+
+func parseDNSServers(raw string) []string {
+	servers := make([]string, 0, 6)
+	seen := make(map[string]struct{})
+	appendUnique := func(candidate string) {
+		server := normalizeDNSServer(candidate)
+		if server == "" {
+			return
+		}
+		if _, exists := seen[server]; exists {
+			return
+		}
+		seen[server] = struct{}{}
+		servers = append(servers, server)
+	}
+	for _, candidate := range strings.Split(raw, ",") {
+		appendUnique(candidate)
+	}
+	for _, fallback := range []string{"1.1.1.1", "8.8.8.8", "9.9.9.9"} {
+		appendUnique(fallback)
+	}
+	return servers
+}
+
+// Android may not have /etc/resolv.conf. ChatService passes the active
+// network's DNS servers through CONNECTWIN_DNS. Public resolvers are appended
+// as fallbacks; rotate between servers on each resolver dial so an unreachable
+// first server does not mask the rest. The app also exports AndroidCAStore
+// certificates through SSL_CERT_FILE.
 func init() {
-	if _, err := os.Stat("/etc/resolv.conf"); err == nil {
-		return
-	}
 	raw := os.Getenv("CONNECTWIN_DNS")
-	if raw == "" {
-		raw = "1.1.1.1:53,8.8.8.8:53,9.9.9.9:53"
-	}
-	var servers []string
-	for _, s := range strings.Split(raw, ",") {
-		s = strings.TrimSpace(s)
-		if s == "" {
-			continue
+	if strings.TrimSpace(raw) == "" {
+		if _, err := os.Stat("/etc/resolv.conf"); err == nil {
+			return
 		}
-		if !strings.Contains(s, ":") {
-			s = s + ":53"
-		}
-		servers = append(servers, s)
 	}
-	if len(servers) == 0 {
-		servers = []string{"1.1.1.1:53", "8.8.8.8:53"}
-	}
+	servers := parseDNSServers(raw)
+	var nextServer atomic.Uint32
 	net.DefaultResolver = &net.Resolver{
 		PreferGo: true,
-		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			d := net.Dialer{Timeout: 4 * time.Second}
 			proto := "udp"
 			if strings.HasPrefix(network, "tcp") {
 				proto = "tcp"
 			}
+			start := int(nextServer.Add(1)-1) % len(servers)
 			var lastErr error
-			for _, srv := range servers {
-				conn, err := d.DialContext(ctx, proto, srv)
+			for offset := 0; offset < len(servers); offset++ {
+				server := servers[(start+offset)%len(servers)]
+				conn, err := d.DialContext(ctx, proto, server)
 				if err == nil {
 					return conn, nil
 				}

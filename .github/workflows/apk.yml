@@ -22,6 +22,8 @@ jobs:
         with:
           go-version-file: cloudflared-src/go.mod
           cache: false
+      - name: Test Android DNS resolver patch
+        run: GO111MODULE=off go test ./cloudflared_patch
       - name: Compile Android-compatible tunnel binary
         run: |
           cp cloudflared_patch/android_init.go cloudflared-src/cmd/cloudflared/
