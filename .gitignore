@@ -5,3 +5,5 @@ app/build/
 build/
 app/src/main/jniLibs/
 *.apk
+build.log
+build-error.md
