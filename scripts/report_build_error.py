@@ -4,7 +4,7 @@ log = pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines()
 # Include the Gradle failure cause plus compiler diagnostics, not the entire CI log.
 selected = []
 for i, line in enumerate(log):
-    if re.search(r'(^e: |error:|^FAILURE:|^\* What went wrong:|^Execution failed|^> (?:Could not|Compilation|Task|Process|A failure|Could not resolve))', line, re.I):
+    if re.search(r'(^e: |error:|^FAILURE:|^\* What went wrong:|^Execution failed|^> (?:Could not|Compilation|Process|A failure|Could not resolve))', line, re.I):
         selected.append(line)
         if line.startswith('* What went wrong:'):
             selected.extend(log[i+1:i+9])

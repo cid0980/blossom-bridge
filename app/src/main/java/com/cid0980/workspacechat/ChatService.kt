@@ -17,7 +17,7 @@ class ChatService : Service() {
         const val PORT = 8765
     }
     private var server: ChatServer? = null
-    private var tunnel: Process? = null
+    private var tunnel: java.lang.Process? = null
     private var worker: Thread? = null
     private var active = false
     override fun onBind(intent: Intent?): IBinder? = null
@@ -39,7 +39,7 @@ class ChatService : Service() {
             .setContentText("Token-protected HTTPS chat").setSmallIcon(android.R.drawable.stat_notify_chat)
             .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)).build())
         try {
-            server = ChatServer(inbox!!, token).also { it.start(SOCKET_READ_TIMEOUT, false) }
+            server = ChatServer(inbox!!, token).also { it.start(30000, false) }
             state = "HTTP ready; starting tunnel"
             worker = Thread { tunnelLoop() }.also { it.start() }
         } catch (e: Exception) { state = "Server failed: ${e.javaClass.simpleName}"; stopSelf() }
