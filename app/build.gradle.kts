@@ -29,4 +29,4 @@ android {
     kotlinOptions { jvmTarget = "17" }
     packaging { jniLibs { useLegacyPackaging = true } }
 }
-dependencies { implementation("org.nanohttpd:nanohttpd:2.3.1") }
+dependencies { implementation("org.nanohttpd:nanohttpd:2.3.1"); implementation("androidx.core:core:1.13.1"); implementation("androidx.documentfile:documentfile:1.0.1") }

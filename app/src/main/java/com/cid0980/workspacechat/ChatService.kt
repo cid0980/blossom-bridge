@@ -37,11 +37,16 @@ class ChatService : Service() {
         }
         val channel = NotificationChannel("bridge", "Workspace chat bridge", NotificationManager.IMPORTANCE_LOW)
         (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(channel)
-        startForeground(1, Notification.Builder(this, "bridge").setContentTitle("Workspace chat is running")
-            .setContentText("Token-protected HTTPS chat").setSmallIcon(android.R.drawable.stat_notify_chat)
-            .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)).build())
+        val stopIntent = PendingIntent.getService(this, 1, Intent(this, ChatService::class.java).setAction("stop"), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        startForeground(1, Notification.Builder(this, "bridge").setContentTitle("Workspace Chat")
+            .setContentText("Secure chat bridge is running")
+            .setSmallIcon(R.drawable.ic_notification)
+            .setLargeIcon(android.graphics.BitmapFactory.decodeResource(resources, R.drawable.workspace_avatar))
+            .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
+            .addAction(Notification.Action.Builder(null, "Stop", stopIntent).build())
+            .setOngoing(true).build())
         try {
-            server = ChatServer(inbox!!, token).also { it.start(30000, false) }
+            server = ChatServer(inbox!!, token, FileStore(this)).also { it.start(30000, false) }
             state = "HTTP ready; starting tunnel"
             worker = Thread { tunnelLoop() }.also { it.start() }
         } catch (e: Exception) { state = "Server failed: ${e.javaClass.simpleName}"; stopSelf() }

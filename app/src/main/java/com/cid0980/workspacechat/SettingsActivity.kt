@@ -1,0 +1,161 @@
+package com.cid0980.workspacechat
+
+import android.app.*
+import android.content.*
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings
+import android.view.*
+import android.widget.*
+import androidx.core.content.FileProvider
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.SecureRandom
+import android.util.Base64
+
+class SettingsActivity : Activity() {
+    private val prefs by lazy { getSharedPreferences("settings", MODE_PRIVATE) }
+    private val dark get() = prefs.getBoolean("dark", false)
+    private val bg get() = if (dark) Color.rgb(28, 32, 43) else Color.rgb(250, 247, 244)
+    private val surface get() = if (dark) Color.rgb(42, 47, 62) else Color.WHITE
+    private val ink get() = if (dark) Color.rgb(243, 238, 242) else Color.rgb(55, 58, 78)
+    private val muted get() = if (dark) Color.rgb(188, 187, 204) else Color.rgb(111, 106, 122)
+    private val blue get() = if (dark) Color.rgb(148, 174, 210) else Color.rgb(95, 117, 151)
+    private lateinit var column: LinearLayout
+    private fun dp(n:Int) = (resources.displayMetrics.density*n+.5f).toInt()
+    private fun text(s:String,size:Float=15f,color:Int=ink,bold:Boolean=false)=TextView(this).apply {
+        this.text=s;textSize=size;setTextColor(color);if(bold)typeface=Typeface.DEFAULT_BOLD
+        setPadding(0,dp(4),0,dp(4))
+    }
+    private fun section(title:String,info:String) {
+        column.addView(text(title,18f,ink,true).apply { setPadding(0,dp(24),0,dp(5)) })
+        column.addView(text(info,13f,muted))
+    }
+    private fun action(title:String,detail:String,run:()->Unit) {
+        val box=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL;setBackgroundColor(surface)
+            setPadding(dp(14),dp(9),dp(14),dp(9));setOnClickListener {run()} }
+        box.addView(text(title,15f,ink,true));box.addView(text(detail,12f,muted))
+        column.addView(box,LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(8) })
+    }
+    private fun notice(message:String) = Toast.makeText(this,message,Toast.LENGTH_LONG).show()
+    override fun onCreate(savedInstanceState:Bundle?) { super.onCreate(savedInstanceState);showSettings() }
+    private fun showSettings() {
+        window.statusBarColor=bg;window.navigationBarColor=bg
+        window.decorView.systemUiVisibility=if(dark)0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        val scroll=ScrollView(this).apply { setBackgroundColor(bg) }
+        column=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL;setPadding(dp(18),dp(15),dp(18),dp(35)) }
+        scroll.addView(column);setContentView(scroll)
+        column.addView(text("‹  Settings",25f,ink,true).apply { setOnClickListener {finish()} })
+        section("Appearance", "Match the character's slate blue and blossom palette.")
+        action("Dark mode",if(dark)"On · tap to switch to light" else "Off · tap to switch to dark") {
+            prefs.edit().putBoolean("dark",!dark).apply();showSettings()
+        }
+        section("Connection", "Your phone hosts this bridge. Share these details only with an agent you trust.")
+        action("Copy connection details", "Copy HTTPS URL and token together") {
+            val url=ChatService.url
+            val token=prefs.getString("token",null)
+            if(url==null || token==null) { notice("Bridge not connected yet");return@action }
+            val value="URL: $url\nToken: $token"
+            (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                .setPrimaryClip(ClipData.newPlainText("Workspace Chat connection",value))
+            notice("Connection copied. Clear clipboard after sharing.")
+        }
+        action("Bridge status", "${ChatService.state} · ${ChatService.url ?: "Waiting for tunnel"}") {
+            AlertDialog.Builder(this).setItems(arrayOf("Start bridge", "Stop bridge")) { _,choice ->
+                if(choice==0)startForegroundService(Intent(this,ChatService::class.java))
+                else stopService(Intent(this,ChatService::class.java))
+                showSettings()
+            }.show()
+        }
+        action("Rotate access token", "Revokes the old token and restarts the bridge") {
+            AlertDialog.Builder(this).setTitle("Rotate token?")
+                .setMessage("The old connection will stop. Share the new URL and token with your agent afterward.")
+                .setNegativeButton("Cancel",null).setPositiveButton("Rotate") { _,_->
+                    val key=ByteArray(32).also { SecureRandom().nextBytes(it) }
+                    val value=Base64.encodeToString(key,Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+                    stopService(Intent(this,ChatService::class.java))
+                    prefs.edit().putString("token",value).commit()
+                    startForegroundService(Intent(this,ChatService::class.java))
+                    showSettings()
+                }.show()
+        }
+        section("File access", "Only a folder you select in Android's picker. No whole-device storage permission.")
+        action("Selected folder", FileStore(this).folderName()) { selectFolder() }
+        action("Revoke folder access", "Stop remote file reads and writes") {FileStore(this).revoke();showSettings()}
+        section("App updates", "Download the signed release and confirm installation on this phone.")
+        action("Check for update", "Android will ask before installing; no silent updates") {checkUpdate()}
+        section("About", "Chat bridge only · no Accessibility, overlay, camera, SMS, or broad storage control.")
+        val version=packageManager.getPackageInfo(packageName,0)
+        column.addView(text("Workspace Chat · v${version.versionName} (${version.longVersionCode})\nDeveloper: cid0980\nSource: github.com/cid0980/workspace-live-chat",13f,muted))
+    }
+    private fun selectFolder() {
+        val intent=Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }
+        startActivityForResult(intent,23)
+    }
+    @Deprecated("Activity result is used here to keep the app dependency-light")
+    override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?) {
+        super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode!=23 || resultCode!=RESULT_OK || data?.data==null)return
+        val uri=data.data!!
+        try {
+            val flags=Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            FileStore(this).revoke()
+            contentResolver.takePersistableUriPermission(uri,flags)
+            prefs.edit().putString("folder_uri",uri.toString()).commit()
+            showSettings()
+        } catch(e:Exception) {notice("Cannot use folder: ${e.message}")}
+    }
+    private fun checkUpdate() {
+        notice("Checking release in background…")
+        Thread {
+            try {
+                val url=URL("https://github.com/cid0980/workspace-live-chat/releases/latest/download/Workspace-Chat-arm64.apk")
+                val connection=(url.openConnection() as HttpURLConnection).apply {
+                    connectTimeout=15000;readTimeout=30000;instanceFollowRedirects=true
+                }
+                require(connection.responseCode==200) {"Download failed: HTTP ${connection.responseCode}"}
+                val file=File(cacheDir,"updates/Workspace-Chat-arm64.apk")
+                file.parentFile?.mkdirs()
+                connection.inputStream.use { input -> file.outputStream().use { output ->
+                    val buf=ByteArray(32768);var size=0L
+                    while(true) {val n=input.read(buf);if(n<0)break;size+=n;require(size<=80_000_000) {"APK too large"};output.write(buf,0,n)}
+                }}
+                connection.disconnect()
+                val flags=PackageManager.GET_SIGNING_CERTIFICATES
+                val current=packageManager.getPackageInfo(packageName,flags)
+                val archive=packageManager.getPackageArchiveInfo(file.absolutePath,flags)
+                    ?: throw IllegalStateException("Downloaded file is not an APK")
+                require(archive.packageName==packageName) {"Package name mismatch"}
+                val expected=current.signingInfo?.apkContentsSigners?.map { it.toCharsString() }?.toSet()
+                val actual=archive.signingInfo?.apkContentsSigners?.map { it.toCharsString() }?.toSet()
+                require(!expected.isNullOrEmpty() && expected==actual) {"APK signature does not match installed app"}
+                if(archive.longVersionCode<=current.longVersionCode) {
+                    runOnUiThread {notice("Already on latest version (${current.versionName})")};return@Thread
+                }
+                runOnUiThread {install(file,archive.versionName ?: "new version")}
+            } catch(e:Exception) {runOnUiThread {notice("Update check failed: ${e.message}")}}
+        }.start()
+    }
+    private fun install(file:File,version:String) {
+        AlertDialog.Builder(this).setTitle("Install Workspace Chat $version?")
+            .setMessage("The APK signature matches this app. Android will ask you to approve the update.")
+            .setNegativeButton("Not now",null).setPositiveButton("Continue") { _,_->
+                if(!packageManager.canRequestPackageInstalls()) {
+                    notice("Allow installs from Workspace Chat, then tap Check for update again")
+                    startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:$packageName")))
+                    return@setPositiveButton
+                }
+                val uri=FileProvider.getUriForFile(this,"$packageName.fileprovider",file)
+                startActivity(Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri,"application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                })
+            }.show()
+    }
+}

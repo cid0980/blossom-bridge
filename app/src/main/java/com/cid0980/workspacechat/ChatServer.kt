@@ -4,7 +4,7 @@ import fi.iki.elonen.NanoHTTPD
 import org.json.JSONObject
 
 /** Bearer token is required on EVERY route. Never put it in query strings or logs. */
-class ChatServer(private val inbox: Inbox, private val token: String) : NanoHTTPD("127.0.0.1", 8765) {
+class ChatServer(private val inbox: Inbox, private val token: String, private val files: FileStore) : NanoHTTPD("127.0.0.1", 8765) {
     private fun respond(code: Response.Status, data: JSONObject): Response = newFixedLengthResponse(code, "application/json", data.toString()).apply {
         addHeader("Cache-Control", "no-store")
         addHeader("X-Content-Type-Options", "nosniff")
@@ -14,6 +14,8 @@ class ChatServer(private val inbox: Inbox, private val token: String) : NanoHTTP
         if (session.headers["authorization"] != "Bearer $token")
             return respond(Response.Status.UNAUTHORIZED, JSONObject().put("error", "unauthorized"))
         return try {
+            val length = session.headers["content-length"]?.toLongOrNull() ?: 0L
+            require(length in 0L..11_500_000L) { "Request exceeds size limit" }
             val method = session.method.name
             val path = session.uri
             val body = if (method == "POST") {
@@ -32,6 +34,9 @@ class ChatServer(private val inbox: Inbox, private val token: String) : NanoHTTP
                     ChatService.agentMessage = message
                     JSONObject().put("state", state).put("message", message)
                 }
+                "GET /files/list" -> JSONObject().put("folder",files.folderName()).put("files",files.list())
+                "GET /files/read" -> files.read(session.parameters["name"]?.firstOrNull() ?: "")
+                "POST /files/write" -> files.write(body.getString("name"),body.optString("mime","application/octet-stream"),body.getString("data_base64"))
                 "GET /chat/history" -> JSONObject().put("messages", inbox.messages(session.parameters["after"]?.firstOrNull()?.toLongOrNull() ?: 0L))
                 "GET /chat/unread" -> JSONObject().put("messages", inbox.messages(unreadOnly = true))
                 "POST /chat/ack" -> {

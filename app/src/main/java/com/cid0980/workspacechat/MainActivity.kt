@@ -16,14 +16,15 @@ import java.util.*
 
 /** Chat-first screen inspired by Connect-win's ribbon/paper/rose palette. */
 class MainActivity : Activity() {
-    private val canvas = Color.rgb(250, 247, 244)
-    private val surface = Color.WHITE
-    private val ink = Color.rgb(55, 58, 78)
-    private val muted = Color.rgb(111, 106, 122)
-    private val blue = Color.rgb(95, 117, 151)
-    private val sky = Color.rgb(225, 232, 241)
-    private val rose = Color.rgb(246, 225, 232)
-    private val berry = Color.rgb(148, 87, 111)
+    private val dark by lazy { getSharedPreferences("settings", MODE_PRIVATE).getBoolean("dark", false) }
+    private val canvas by lazy { if (dark) Color.rgb(28, 32, 43) else Color.rgb(250, 247, 244) }
+    private val surface by lazy { if (dark) Color.rgb(42, 47, 62) else Color.WHITE }
+    private val ink by lazy { if (dark) Color.rgb(243, 238, 242) else Color.rgb(55, 58, 78) }
+    private val muted by lazy { if (dark) Color.rgb(188, 187, 204) else Color.rgb(111, 106, 122) }
+    private val blue by lazy { if (dark) Color.rgb(148, 174, 210) else Color.rgb(95, 117, 151) }
+    private val sky by lazy { if (dark) Color.rgb(55, 67, 87) else Color.rgb(225, 232, 241) }
+    private val rose by lazy { if (dark) Color.rgb(78, 57, 75) else Color.rgb(246, 225, 232) }
+    private val berry by lazy { if (dark) Color.rgb(240, 177, 199) else Color.rgb(148, 87, 111) }
     private val green = Color.rgb(23, 100, 79)
     private lateinit var status: TextView
     private lateinit var messages: LinearLayout
@@ -67,7 +68,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.statusBarColor = surface
         window.navigationBarColor = canvas
-        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        window.decorView.systemUiVisibility = if (dark) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         val root = col().apply { setBackgroundColor(canvas) }
         val head = row().apply { setPadding(dp(16), dp(11), dp(13), dp(11)); setBackgroundColor(surface) }
         val avatar = ImageView(this).apply {
@@ -83,7 +84,7 @@ class MainActivity : Activity() {
         head.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
         menuButton = label("⋯", 28f, blue, true).apply {
             gravity = Gravity.CENTER; contentDescription = "Connection and settings"
-            setOnClickListener { connectionDialog() }
+            setOnClickListener { startActivity(Intent(this@MainActivity, SettingsActivity::class.java)) }
         }
         head.addView(menuButton, LinearLayout.LayoutParams(dp(44), dp(48)))
         root.addView(head)
@@ -222,22 +223,10 @@ class MainActivity : Activity() {
             .setPrimaryClip(ClipData.newPlainText(label, value))
         Toast.makeText(this, "$label copied", Toast.LENGTH_SHORT).show()
     }
-    private fun connectionDialog() {
-        val url = ChatService.url ?: "Waiting for Cloudflare…"
-        val token = getSharedPreferences("settings", MODE_PRIVATE).getString("token", null)
-        val details = col().apply { setPadding(dp(24), dp(12), dp(24), 0) }
-        details.addView(label("${ChatService.state}\n$url", 14f).apply { setTextIsSelectable(true) })
-        details.addView(label("The URL may change after a restart. Keep the token private; never post it in the public repo.", 13f, muted).apply { setPadding(0, dp(15), 0, dp(5)) })
-        AlertDialog.Builder(this).setTitle("Connection details").setView(details)
-            .setItems(arrayOf("Copy URL", "Copy token", "Start bridge", "Stop bridge")) { _, choice ->
-                when (choice) {
-                    0 -> copy("URL", ChatService.url)
-                    1 -> copy("Token", token)
-                    2 -> startForegroundService(Intent(this, ChatService::class.java))
-                    3 -> startService(Intent(this, ChatService::class.java).setAction("stop"))
-                }
-            }.setNegativeButton("Close", null).show()
+    override fun onResume() {
+        super.onResume()
+        if (getSharedPreferences("settings", MODE_PRIVATE).getBoolean("dark", false) != dark) { recreate(); return }
+        handler.post(tick)
     }
-    override fun onResume() { super.onResume(); handler.post(tick) }
     override fun onPause() { handler.removeCallbacks(tick); super.onPause() }
 }

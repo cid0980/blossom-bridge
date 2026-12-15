@@ -19,3 +19,11 @@ The agent checks between workspace operations; the bridge does **not** cause Are
 ## APK
 
 GitHub Actions builds an arm64 release APK under **Actions → Build release APK → Artifacts** and publishes the latest successful release APK at https://github.com/cid0980/workspace-live-chat/releases/latest/download/Workspace-Chat-arm64.apk. Release signing uses GitHub Actions secrets; never commit the signing key. Keep a secure backup of the keystore and its password for future updates. Tunnel implementation follows the Android DNS patch from Connect-win and compiles cloudflared 2026.10.7 in CI. Keep the app running with its foreground notification; Android may still stop it under battery restrictions.
+
+## Settings and access
+
+The ⋯ menu opens Settings. Dark mode, version/developer info, start/stop, one-tap copy of URL + token, and token rotation live there. A foreground notification uses an app icon and has a Stop action. Rotate your token after sharing it through a non-private channel; the old connection then stops and you must share new details with your agent.
+
+File access is **off until you choose a directory** using Android's system folder picker. No general storage permission, accessibility service, or screen capture is requested. `GET /files/list` lists direct files in that folder; `GET /files/read?name=...` reads one direct file as base64 JSON; `POST /files/write` with `{"name":"photo.jpg","mime":"image/jpeg","data_base64":"..."}` creates a new file (no overwrites). Maximum 8 MB per file. Revoke folder access in Settings at any time. Anyone with the bearer token can use these file endpoints while access is enabled: keep the token private and rotate it if exposed.
+
+The update button downloads the latest release, checks the APK package name, version and signing certificate, then opens Android's standard installer. Android requires you to approve installation and may ask you to enable installs from this app. It does not silently install updates.
