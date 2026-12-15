@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push: {}
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: cloudflare/cloudflared
+          ref: 872b241f94871665c1c157adefcf90c11f0ead96 # 2026.10.7
+          path: cloudflared-src
+          persist-credentials: false
+
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
+        with:
+          go-version-file: cloudflared-src/go.mod
+          cache: false
+
+      - name: Test Android DNS resolver patch
+        run: GO111MODULE=off go test ./cloudflared_patch
+
+      - uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@4d9f0ba0025fe599b4ebab900eb7f3a1d93ef4c2 # v5.0.0
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Run Android unit tests and debug build
+        run: gradle --no-daemon testDebugUnitTest assembleDebug

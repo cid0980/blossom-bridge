@@ -9,44 +9,101 @@ import java.io.File
 
 /** Files selected individually by the user; no general storage permission. */
 class AttachmentStore(private val context: Context) {
+    data class Info(val id: Long, val name: String, val size: Long)
+
     private val directory = File(context.filesDir, "attachments").also { it.mkdirs() }
+
+    fun allocateId(): Long = synchronized(storageLock) {
+        var candidate = maxOf(System.currentTimeMillis(), lastAllocatedId + 1L)
+        while (File(directory, "$candidate.bin").exists() || File(directory, "$candidate.json").exists()) {
+            candidate++
+        }
+        lastAllocatedId = candidate
+        candidate
+    }
+
     fun save(uri: Uri, id: Long): JSONObject {
+        require(id > 0)
         val resolver = context.contentResolver
         var name = "attachment"
-        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE),null,null,null)?.use { cursor ->
-            if(cursor.moveToFirst()) {
-                name=cursor.getString(0)?.take(120) ?: name
-                val size=cursor.getLong(1)
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                name = cursor.getString(0)?.take(120) ?: name
+                val size = cursor.getLong(1)
                 require(size in 0L..8_000_000L) { "Attachment exceeds 8 MB" }
             }
         }
-        name=name.replace(Regex("[\\r\\n\\t]")," ")
-        val mime=resolver.getType(uri) ?: "application/octet-stream"
-        val data=resolver.openInputStream(uri)?.use { stream ->
-            val buffer=java.io.ByteArrayOutputStream()
-            val chunk=ByteArray(16384)
-            while(true) {
-                val read=stream.read(chunk)
-                if(read<0) break
-                require(buffer.size()+read<=8_000_000) { "Attachment exceeds 8 MB" }
-                buffer.write(chunk,0,read)
+        name = name.replace(Regex("[\\r\\n\\t]"), " ")
+        val mime = resolver.getType(uri) ?: "application/octet-stream"
+        val data = resolver.openInputStream(uri)?.use { stream ->
+            val buffer = java.io.ByteArrayOutputStream()
+            val chunk = ByteArray(16_384)
+            while (true) {
+                val read = stream.read(chunk)
+                if (read < 0) break
+                require(buffer.size() + read <= 8_000_000) { "Attachment exceeds 8 MB" }
+                buffer.write(chunk, 0, read)
             }
             buffer.toByteArray()
         } ?: throw IllegalStateException("Cannot open attachment")
-        val existing = directory.listFiles()?.filter { it.extension == "bin" }.orEmpty()
-        require(existing.size < 30 && existing.sumOf { it.length() } + data.size <= 100_000_000L) {
-            "Attachment storage full (30 files or 100 MB). Do not delete unread files automatically"
+
+        synchronized(storageLock) {
+            val existing = directory.listFiles()?.filter { it.extension == "bin" }.orEmpty()
+            require(existing.size < 30 && existing.sumOf { it.length() } + data.size <= 100_000_000L) {
+                "Attachment storage full (30 files or 100 MB). Delete saved attachments in Settings to free space"
+            }
+            val bytesFile = File(directory, "$id.bin")
+            val infoFile = File(directory, "$id.json")
+            require(!bytesFile.exists() && !infoFile.exists()) { "Attachment ID already exists" }
+            val meta = JSONObject().put("id", id).put("name", name).put("mime", mime).put("size", data.size)
+            try {
+                bytesFile.writeBytes(data)
+                infoFile.writeText(meta.toString())
+            } catch (e: Exception) {
+                bytesFile.delete()
+                infoFile.delete()
+                throw e
+            }
+            return meta
         }
-        File(directory,"$id.bin").writeBytes(data)
-        val meta=JSONObject().put("id",id).put("name",name).put("mime",mime).put("size",data.size)
-        File(directory,"$id.json").writeText(meta.toString())
-        return meta
     }
-    fun read(id:Long):JSONObject {
-        require(id>0)
-        val info=File(directory,"$id.json")
-        val bytes=File(directory,"$id.bin")
+
+    fun read(id: Long): JSONObject {
+        require(id > 0)
+        val info = File(directory, "$id.json")
+        val bytes = File(directory, "$id.bin")
         require(info.exists() && bytes.exists()) { "Attachment not found" }
-        return JSONObject(info.readText()).put("data_base64",Base64.encodeToString(bytes.readBytes(),Base64.NO_WRAP))
+        return JSONObject(info.readText()).put("data_base64", Base64.encodeToString(bytes.readBytes(), Base64.NO_WRAP))
+    }
+
+    fun listSaved(): List<Info> = directory.listFiles()?.asSequence()
+        ?.filter { it.extension == "bin" }
+        ?.mapNotNull { bytesFile ->
+            val id = bytesFile.nameWithoutExtension.toLongOrNull()?.takeIf { it > 0 } ?: return@mapNotNull null
+            val metadataFile = File(directory, "$id.json")
+            val metadata = runCatching { JSONObject(metadataFile.readText()) }.getOrNull()
+            Info(id, metadata?.optString("name", "attachment") ?: "Orphaned attachment $id", bytesFile.length())
+        }
+        ?.sortedByDescending { it.id }
+        ?.toList()
+        .orEmpty()
+
+    fun storageUsageBytes(): Long = directory.listFiles()?.filter { it.extension == "bin" }?.sumOf { it.length() } ?: 0L
+
+    fun delete(id: Long): Boolean {
+        require(id > 0)
+        synchronized(storageLock) {
+            val info = File(directory, "$id.json")
+            val bytes = File(directory, "$id.bin")
+            if (!info.exists() && !bytes.exists()) return false
+            val bytesRemoved = !bytes.exists() || bytes.delete()
+            val infoRemoved = !info.exists() || info.delete()
+            return bytesRemoved && infoRemoved
+        }
+    }
+
+    companion object {
+        private val storageLock = Any()
+        private var lastAllocatedId = 0L
     }
 }

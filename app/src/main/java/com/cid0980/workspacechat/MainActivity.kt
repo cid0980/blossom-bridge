@@ -251,11 +251,17 @@ class MainActivity : Activity() {
         Thread {
             try {
                 val inbox = ChatService.inbox ?: throw IllegalStateException("Bridge not ready")
-                // Save before announcing it in the inbox, using a unique ID from the clock.
-                val attachmentId = System.currentTimeMillis()
-                val meta = AttachmentStore(this).save(uri, attachmentId)
-                val text = "Attachment: ${meta.getString("name")} (${meta.getInt("size")} bytes). Download with GET /attachments/read?id=$attachmentId"
-                inbox.add("user", text)
+                // Allocate and save before announcing it in the inbox.
+                val store = AttachmentStore(this)
+                val attachmentId = store.allocateId()
+                val meta = store.save(uri, attachmentId)
+                try {
+                    val text = "Attachment: ${meta.getString("name")} (${meta.getInt("size")} bytes). Download with GET /attachments/read?id=$attachmentId"
+                    inbox.add("user", text)
+                } catch (e: Exception) {
+                    store.delete(attachmentId)
+                    throw e
+                }
                 runOnUiThread { scrollAfterSend = true; render(inbox); Toast.makeText(this, "File attached", Toast.LENGTH_SHORT).show() }
             } catch (e: Exception) {
                 runOnUiThread { Toast.makeText(this, "Attachment failed: ${e.message}", Toast.LENGTH_LONG).show() }

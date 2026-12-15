@@ -15,6 +15,7 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.SecureRandom
+import java.util.Locale
 import android.util.Base64
 
 class SettingsActivity : Activity() {
@@ -89,27 +90,74 @@ Token: $token""".trimIndent()
                 showSettings()
             }.show()
         }
-        action("Rotate access token", "Revokes the old token and restarts the bridge") {
+        action("Cloudflare diagnostics", "Recent DNS, edge-registration, and tunnel errors") {
+            AlertDialog.Builder(this)
+                .setTitle("Cloudflare diagnostics")
+                .setMessage(ChatService.tunnelDiagnostics.ifBlank { "No tunnel diagnostics yet" })
+                .setPositiveButton("Close", null)
+                .show()
+        }
+        action("Rotate access token", "Replaces the token without restarting the tunnel") {
             AlertDialog.Builder(this).setTitle("Rotate token?")
-                .setMessage("The old connection will stop. Share the new URL and token with your agent afterward.")
+                .setMessage("The old token will stop working immediately. The current tunnel URL should remain the same; share the new token privately.")
                 .setNegativeButton("Cancel",null).setPositiveButton("Rotate") { _,_->
                     val key=ByteArray(32).also { SecureRandom().nextBytes(it) }
                     val value=Base64.encodeToString(key,Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
-                    stopService(Intent(this,ChatService::class.java))
-                    prefs.edit().putString("token",value).commit()
-                    startForegroundService(Intent(this,ChatService::class.java))
-                    showSettings()
+                    if (!prefs.edit().putString("token",value).commit()) {
+                        notice("Could not save the new token; the old token is still active")
+                        return@setPositiveButton
+                    }
+                    try {
+                        startForegroundService(Intent(this,ChatService::class.java).setAction("rotate_token"))
+                        showSettings()
+                    } catch (e: Exception) {
+                        notice("Token saved, but the bridge could not apply it: ${e.message}")
+                    }
                 }.show()
         }
         section("File access", "Only a folder you select in Android's picker. No whole-device storage permission.")
         action("Selected folder", FileStore(this).folderName()) { selectFolder() }
         action("Revoke folder access", "Stop remote file reads and writes") {FileStore(this).revoke();showSettings()}
+        section("Chat attachments", "Remove saved files explicitly when you no longer need them.")
+        val attachmentStore = AttachmentStore(this)
+        action("Manage saved attachments", "${attachmentStore.listSaved().size} files · ${formatBytes(attachmentStore.storageUsageBytes())} of 100 MB") {
+            manageAttachments()
+        }
         section("App updates", "Download the signed release and confirm installation on this phone.")
         action("Check for update", "Android will ask before installing; no silent updates") {checkUpdate()}
         section("About", "Chat bridge only · no Accessibility, overlay, camera, SMS, or broad storage control.")
         val version=packageManager.getPackageInfo(packageName,0)
         column.addView(text("Blossom Bridge · v${version.versionName} (${version.longVersionCode})\nDeveloper: cid0980\nSource: github.com/cid0980/workspace-live-chat",13f,muted))
     }
+    private fun formatBytes(bytes: Long): String = if (bytes < 1_000_000L) "$bytes B"
+        else String.format(Locale.getDefault(), "%.1f MB", bytes / 1_000_000.0)
+
+    private fun manageAttachments() {
+        val store = AttachmentStore(this)
+        val saved = store.listSaved()
+        if (saved.isEmpty()) {
+            notice("No saved attachments")
+            return
+        }
+        val labels = saved.map { "${it.name} · ${formatBytes(it.size)}" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Saved attachments (${saved.size})")
+            .setItems(labels) { _, index ->
+                val item = saved[index]
+                AlertDialog.Builder(this)
+                    .setTitle("Delete attachment?")
+                    .setMessage("${item.name} will no longer be downloadable. Its chat announcement will remain.")
+                    .setNegativeButton("Keep", null)
+                    .setPositiveButton("Delete") { _, _ ->
+                        notice(if (store.delete(item.id)) "Attachment deleted" else "Attachment could not be deleted")
+                        showSettings()
+                    }
+                    .show()
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
     private fun selectFolder() {
         val intent=Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)

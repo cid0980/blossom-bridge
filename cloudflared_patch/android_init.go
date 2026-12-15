@@ -53,7 +53,7 @@ func validDNSIP(host string) bool {
 }
 
 func parseDNSServers(raw string) []string {
-	servers := make([]string, 0, 6)
+	servers := make([]string, 0, 8)
 	seen := make(map[string]struct{})
 	appendUnique := func(candidate string) {
 		server := normalizeDNSServer(candidate)
@@ -69,7 +69,10 @@ func parseDNSServers(raw string) []string {
 	for _, candidate := range strings.Split(raw, ",") {
 		appendUnique(candidate)
 	}
-	for _, fallback := range []string{"1.1.1.1", "8.8.8.8", "9.9.9.9"} {
+	for _, fallback := range []string{
+		"1.1.1.1", "8.8.8.8", "9.9.9.9",
+		"2606:4700:4700::1111", "2001:4860:4860::8888", "2620:fe::fe",
+	} {
 		appendUnique(fallback)
 	}
 	return servers
