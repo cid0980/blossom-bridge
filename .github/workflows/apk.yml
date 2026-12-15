@@ -4,7 +4,7 @@ on:
     branches: [main]
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
   issues: write
 jobs:
   apk:
@@ -56,3 +56,10 @@ jobs:
           name: workspace-live-chat-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+      - name: Publish direct-download APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk workspace-live-chat-debug.apk
+          gh release view latest >/dev/null 2>&1 || gh release create latest --title "Latest test APK" --notes "Latest successful debug build. User confirmation is required to install updates."
+          gh release upload latest workspace-live-chat-debug.apk --clobber
