@@ -64,7 +64,25 @@ class SettingsActivity : Activity() {
                 .setPrimaryClip(ClipData.newPlainText("Blossom Bridge connection",value))
             notice("Connection copied. Clear clipboard after sharing.")
         }
-        action("Bridge status", "${ChatService.state} · ${ChatService.url ?: "Waiting for tunnel"}") {
+        action("Copy prompt for a new Arena chat", "Includes project handoff, current URL and token") {
+            val url = ChatService.url
+            val token = prefs.getString("token", null)
+            if (url.isNullOrBlank() || token.isNullOrBlank()) {
+                notice("Wait for a connected tunnel, then copy the prompt")
+                return@action
+            }
+            val prompt = """Read the Blossom Bridge project handoff first:
+https://github.com/cid0980/workspace-live-chat/blob/main/AGENTS.md
+
+This is my current phone chat connection. Use it to check /health and /chat/unread, read and acknowledge my messages, and reply in the app during this Arena turn. Do not put the token in Git or a URL. If the tunnel is unavailable, tell me rather than claiming delivery.
+
+URL: $url
+Token: $token""".trimIndent()
+            (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                .setPrimaryClip(ClipData.newPlainText("Blossom Bridge new Arena prompt", prompt))
+            notice("Prompt copied. It contains your private token; clear the clipboard after pasting.")
+        }
+        action("Bridge status",  "${ChatService.state} · ${ChatService.url ?: "Waiting for tunnel"}") {
             AlertDialog.Builder(this).setItems(arrayOf("Start bridge", "Stop bridge")) { _,choice ->
                 if(choice==0)startForegroundService(Intent(this,ChatService::class.java))
                 else stopService(Intent(this,ChatService::class.java))

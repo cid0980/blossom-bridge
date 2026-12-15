@@ -26,7 +26,7 @@ GitHub Actions builds an arm64 release APK under **Actions → Build release APK
 
 ## Settings and access
 
-The ⋯ menu opens Settings. Dark mode, version/developer info, start/stop, one-tap copy of URL + token, and token rotation live there. A foreground notification uses an app icon and has a Stop action. Rotate your token after sharing it through a non-private channel; the old connection then stops and you must share new details with your agent.
+The ⋯ menu opens Settings. Dark mode, version/developer info, start/stop, one-tap copy of URL + token, a separate **Copy prompt for a new Arena chat** button (handoff link plus live URL and token), and token rotation live there. The prompt is available only once the tunnel is connected; it contains a secret, so clear the clipboard after pasting. A foreground notification uses an app icon and has a Stop action. Rotate your token after sharing it through a non-private channel; the old connection then stops and you must share new details with your agent.
 
 File access is **off until you choose a directory** using Android's system folder picker. No general storage permission, accessibility service, or screen capture is requested. `GET /files/list` lists direct files in that folder; `GET /files/read?name=...` reads one direct file as base64 JSON; `POST /files/write` with `{"name":"photo.jpg","mime":"image/jpeg","data_base64":"..."}` creates a new file (no overwrites). Maximum 8 MB per file. Revoke folder access in Settings at any time. Anyone with the bearer token can use these file endpoints while access is enabled: keep the token private and rotate it if exposed.
 
