@@ -94,6 +94,14 @@ class ChatService : Service() {
             val manager = getSystemService(ConnectivityManager::class.java) ?: return ""
             val network = manager.activeNetwork ?: return ""
             manager.getLinkProperties(network)?.dnsServers
+                // Match Connect-win's working Android strategy: prefer IPv4 DNS and
+                // never send raw DNS packets to localhost stubs such as ::1 or 127.0.0.1.
+                ?.filter { address ->
+                    address is java.net.Inet4Address &&
+                        !address.isLoopbackAddress &&
+                        !address.isAnyLocalAddress &&
+                        !address.isMulticastAddress
+                }
                 ?.mapNotNull { address -> address.hostAddress?.takeIf { it.isNotBlank() } }
                 ?.distinct()
                 ?.joinToString(",")

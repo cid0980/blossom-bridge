@@ -36,15 +36,20 @@ func normalizeDNSServer(raw string) string {
 
 func validDNSIP(host string) bool {
 	address := host
+	hasZone := false
 	if zone := strings.LastIndex(address, "%"); zone >= 0 {
 		if zone == 0 || zone == len(address)-1 {
 			return false
 		}
 		address = address[:zone]
-		ip := net.ParseIP(address)
-		return ip != nil && ip.To4() == nil
+		hasZone = true
 	}
-	return net.ParseIP(address) != nil
+	ip := net.ParseIP(address)
+	if ip == nil || ip.IsLoopback() || ip.IsUnspecified() || ip.IsMulticast() {
+		return false
+	}
+	// Zone identifiers are only meaningful for IPv6 addresses.
+	return !hasZone || ip.To4() == nil
 }
 
 func parseDNSServers(raw string) []string {
@@ -70,18 +75,13 @@ func parseDNSServers(raw string) []string {
 	return servers
 }
 
-// Android may not have /etc/resolv.conf. ChatService passes the active
-// network's DNS servers through CONNECTWIN_DNS. Public resolvers are appended
-// as fallbacks; rotate between servers on each resolver dial so an unreachable
-// first server does not mask the rest. The app also exports AndroidCAStore
-// certificates through SSL_CERT_FILE.
+// ChatService passes usable active-network DNS servers through CONNECTWIN_DNS.
+// Public resolvers are appended as fallbacks. Do not trust Android's
+// /etc/resolv.conf here: on some devices it points at a localhost stub (::1 or
+// 127.0.0.1) that has no DNS listener for this standalone Go process. The app
+// also exports AndroidCAStore certificates through SSL_CERT_FILE.
 func init() {
 	raw := os.Getenv("CONNECTWIN_DNS")
-	if strings.TrimSpace(raw) == "" {
-		if _, err := os.Stat("/etc/resolv.conf"); err == nil {
-			return
-		}
-	}
 	servers := parseDNSServers(raw)
 	var nextServer atomic.Uint32
 	net.DefaultResolver = &net.Resolver{

@@ -16,6 +16,10 @@ func TestNormalizeDNSServer(t *testing.T) {
 		{"[2001:db8::53]", "[2001:db8::53]:53"},
 		{"fe80::1%wlan0", "[fe80::1%wlan0]:53"},
 		{"[fe80::1%wlan0]:5353", "[fe80::1%wlan0]:5353"},
+		{"127.0.0.1", ""},
+		{"::1", ""},
+		{"0.0.0.0", ""},
+		{"ff02::1", ""},
 		{"", ""},
 		{"not-an-ip", ""},
 		{"192.0.2.53:bad-port", ""},
@@ -46,6 +50,11 @@ func TestParseDNSServers(t *testing.T) {
 		{
 			name: "empty uses public fallback",
 			raw:  "  ",
+			want: []string{"1.1.1.1:53", "8.8.8.8:53", "9.9.9.9:53"},
+		},
+		{
+			name: "loopback entries are discarded before public fallbacks",
+			raw:  "127.0.0.1,::1,[::1]:53",
 			want: []string{"1.1.1.1:53", "8.8.8.8:53", "9.9.9.9:53"},
 		},
 		{

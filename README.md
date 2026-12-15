@@ -22,7 +22,7 @@ The agent checks between workspace operations; the bridge does **not** cause Are
 
 ## Tunnel diagnostics
 
-On Android, Cloudflared may log `permission denied` for `/proc/sys/net/ipv4/ping_group_range`. This only disables its optional ICMP proxy; it is not proof that the HTTPS tunnel failed. The app reports connected only after Cloudflared registers an edge connection and provides a Quick Tunnel URL. It selects an IPv4 edge, starts with automatic protocol selection, applies a 30-second edge-registration watchdog, and falls back to HTTP/2 after two automatic runs without registration.
+On Android, Cloudflared may log `permission denied` for `/proc/sys/net/ipv4/ping_group_range`. This only disables its optional ICMP proxy; it is not proof that the HTTPS tunnel failed. If the log says `on [::1]:53 ... connection refused`, Go is querying a localhost DNS stub with no listener, so edge-name lookup cannot work; the app filters loopback DNS entries and falls back to public resolvers. The app reports connected only after Cloudflared registers an edge connection and provides a Quick Tunnel URL. It selects IPv4 DNS/edge paths, starts with automatic protocol selection, applies a 30-second edge-registration watchdog, and falls back to HTTP/2 after two automatic runs without registration.
 
 ## APK
 
