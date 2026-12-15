@@ -184,7 +184,19 @@ class MainActivity : Activity() {
                 background = bg(if (agent) surface else rose, 18, agent)
                 setPadding(dp(14), dp(10), dp(14), dp(9))
             }
-            bubble.addView(label(m.getString("text"), 15f).apply { maxWidth = dp(265); setTextIsSelectable(true) })
+            bubble.addView(label(m.getString("text"), 15f).apply {
+                maxWidth = dp(265)
+                autoLinkMask = android.text.util.Linkify.WEB_URLS
+                linksClickable = true
+                movementMethod = android.text.method.LinkMovementMethod.getInstance()
+                setLinkTextColor(blue)
+                setOnLongClickListener {
+                    (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                        .setPrimaryClip(ClipData.newPlainText("Chat message", m.getString("text")))
+                    Toast.makeText(this@MainActivity, "Message copied", Toast.LENGTH_SHORT).show()
+                    true
+                }
+            })
             val footer = (if (m.optBoolean("urgent")) "Urgent  ·  " else "") + clock.format(Date(m.getLong("time_ms"))) +
                 (if (!agent) if (m.optBoolean("acknowledged")) "  ·  Read" else "  ·  Pending" else "")
             bubble.addView(label(footer, 11f, if (agent) muted else berry).apply {
