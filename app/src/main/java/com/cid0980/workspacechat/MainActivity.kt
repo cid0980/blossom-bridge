@@ -83,7 +83,7 @@ class MainActivity : Activity() {
         root.addView(head)
         root.addView(View(this).apply { setBackgroundColor(Color.rgb(232, 227, 223)) }, LinearLayout.LayoutParams(-1, dp(1)))
 
-        scroll = ScrollView(this).apply { clipToPadding = false; fillViewport = true }
+        scroll = ScrollView(this).apply { clipToPadding = false; isFillViewport = true }
         messages = col().apply { setPadding(dp(16), dp(19), dp(16), dp(18)) }
         scroll.addView(messages)
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -187,16 +187,14 @@ class MainActivity : Activity() {
         details.addView(label("${ChatService.state}\n$url", 14f).apply { setTextIsSelectable(true) })
         details.addView(label("The URL may change after a restart. Keep the token private; never post it in the public repo.", 13f, muted).apply { setPadding(0, dp(15), 0, dp(5)) })
         AlertDialog.Builder(this).setTitle("Connection details").setView(details)
-            .setPositiveButton("Copy URL") { _, _ -> copy("URL", ChatService.url) }
-            .setNeutralButton("Copy token") { _, _ -> copy("Token", token) }
-            .setNegativeButton("Close", null).show()
-        // Start/stop are deliberately separate from the primary chat composer.
-        menuButton.setOnLongClickListener {
-            AlertDialog.Builder(this).setItems(arrayOf("Start bridge", "Stop bridge")) { _, choice ->
-                if (choice == 0) startForegroundService(Intent(this, ChatService::class.java))
-                else startService(Intent(this, ChatService::class.java).setAction("stop"))
-            }.show(); true
-        }
+            .setItems(arrayOf("Copy URL", "Copy token", "Start bridge", "Stop bridge")) { _, choice ->
+                when (choice) {
+                    0 -> copy("URL", ChatService.url)
+                    1 -> copy("Token", token)
+                    2 -> startForegroundService(Intent(this, ChatService::class.java))
+                    3 -> startService(Intent(this, ChatService::class.java).setAction("stop"))
+                }
+            }.setNegativeButton("Close", null).show()
     }
     override fun onResume() { super.onResume(); handler.post(tick) }
     override fun onPause() { handler.removeCallbacks(tick); super.onPause() }
