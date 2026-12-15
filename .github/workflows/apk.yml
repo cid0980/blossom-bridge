@@ -1,4 +1,4 @@
-name: Build debug APK
+name: Build release APK
 on:
   push:
     branches: [main]
@@ -34,11 +34,21 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.10.2'
+      - name: Restore release signing key
+        env:
+          SIGNING_KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
+        run: |
+          test -n "$SIGNING_KEYSTORE_B64"
+          printf '%s' "$SIGNING_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/workspace-chat.p12"
+          chmod 600 "$RUNNER_TEMP/workspace-chat.p12"
       - name: Build
         id: build
+        env:
+          SIGNING_KEYSTORE_PATH: ${{ runner.temp }}/workspace-chat.p12
+          SIGNING_STORE_PASS: ${{ secrets.SIGNING_STORE_PASS }}
         run: |
           set +e
-          gradle --no-daemon assembleDebug > build.log 2>&1
+          gradle --no-daemon assembleRelease > build.log 2>&1
           result=$?
           cat build.log
           if [ "$result" -ne 0 ]; then
@@ -53,13 +63,16 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: workspace-live-chat-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: Workspace-Chat-arm64-release
+          path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
       - name: Publish direct-download APK
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk workspace-live-chat-debug.apk
-          gh release view latest >/dev/null 2>&1 || gh release create latest --title "Latest test APK" --notes "Latest successful debug build. User confirmation is required to install updates."
-          gh release upload latest workspace-live-chat-debug.apk --clobber
+          cp app/build/outputs/apk/release/app-release.apk Workspace-Chat-arm64.apk
+          gh release view latest >/dev/null 2>&1 || gh release create latest --title "Workspace Chat · Latest release" --notes "Release-signed APK. Android requires confirmation to install updates."
+          gh release upload latest Workspace-Chat-arm64.apk --clobber
+      - name: Remove signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/workspace-chat.p12"
