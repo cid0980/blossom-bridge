@@ -140,9 +140,9 @@ class MainActivity : Activity() {
             }
             welcome.addView(ImageView(this).apply {
                 setImageResource(R.drawable.character_welcome)
-                scaleType = ImageView.ScaleType.CENTER_CROP
+                scaleType = ImageView.ScaleType.FIT_CENTER
                 contentDescription = "Your assistant greeting you among cherry blossoms"
-            }, LinearLayout.LayoutParams(-1, dp(360)))
+            }, LinearLayout.LayoutParams(-1, dp(490)))
             val copy = col().apply { setPadding(dp(18), dp(12), dp(18), dp(17)) }
             copy.addView(label("A little space to create together", 17f, ink, true))
             copy.addView(label("Send a message while your agent works. Your chat stays here; when Arena finishes a turn, say ‘resume’ there to continue.", 14f, muted).apply { setPadding(0, dp(7), 0, 0) })
@@ -197,10 +197,10 @@ class MainActivity : Activity() {
         }
         panel.addView(ImageView(this).apply {
             setImageResource(R.drawable.character_working)
-            scaleType = ImageView.ScaleType.CENTER_CROP
+            scaleType = ImageView.ScaleType.FIT_CENTER
             background = bg(surface, 13); clipToOutline = true
             contentDescription = "Assistant working with a notebook"
-        }, LinearLayout.LayoutParams(dp(64), dp(65)))
+        }, LinearLayout.LayoutParams(dp(118), dp(118)))
         val words = col().apply { setPadding(dp(10), 0, 0, 0) }
         words.addView(label("✦  Agent working", 14f, blue, true))
         words.addView(label(ChatService.agentMessage.ifBlank { "Checking your workspace…" }, 13f, muted).apply { maxLines = 2 })
