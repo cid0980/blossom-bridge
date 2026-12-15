@@ -34,6 +34,7 @@ class ChatServer(private val inbox: Inbox, private val token: String, private va
                     ChatService.agentMessage = message
                     JSONObject().put("state", state).put("message", message)
                 }
+                "GET /attachments/read" -> AttachmentStore(files.context()).read(session.parameters["id"]?.firstOrNull()?.toLongOrNull() ?: 0L)
                 "GET /files/list" -> JSONObject().put("folder",files.folderName()).put("files",files.list())
                 "GET /files/read" -> files.read(session.parameters["name"]?.firstOrNull() ?: "")
                 "POST /files/write" -> files.write(body.getString("name"),body.optString("mime","application/octet-stream"),body.getString("data_base64"))
@@ -43,7 +44,11 @@ class ChatServer(private val inbox: Inbox, private val token: String, private va
                     val a = body.getJSONArray("ids"); require(a.length() in 1..500)
                     JSONObject().put("acknowledged", inbox.ack((0 until a.length()).map { a.getLong(it) }.toSet()))
                 }
-                "POST /chat/reply" -> JSONObject().put("message", inbox.add("agent", body.getString("text")))
+                "POST /chat/reply" -> {
+                    val message = inbox.add("agent", body.getString("text"))
+                    ChatService.notifyReply(files.context())
+                    JSONObject().put("message", message)
+                }
                 "POST /chat/listen" -> {
                     val after = body.optLong("after", 0L)
                     val timeout = body.optLong("timeout_ms", 20000L).coerceIn(0L, 25000L)

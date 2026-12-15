@@ -64,6 +64,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Workspace-Chat-arm64-release
+          retention-days: 1
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
       - name: Publish direct-download APK
@@ -76,3 +77,14 @@ jobs:
       - name: Remove signing key
         if: always()
         run: rm -f "$RUNNER_TEMP/workspace-chat.p12"
+
+      - name: Retain only two recent Workspace Chat APK artifacts
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Leave unrelated artifacts alone. Keep only the two newest APK artifacts, including old debug builds.
+          gh api --paginate "repos/${{ github.repository }}/actions/artifacts?per_page=100" --jq '.artifacts[] | select(.name == "Workspace-Chat-arm64-release" or .name == "workspace-live-chat-debug-apk") | [.id, .created_at] | @tsv' \
+            | sort -k2,2r | tail -n +3 | cut -f1 | while read -r artifact_id; do
+                test -n "$artifact_id" && gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$artifact_id"
+              done

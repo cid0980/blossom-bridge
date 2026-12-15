@@ -17,6 +17,23 @@ class ChatService : Service() {
         @Volatile var agentState = "idle"
         @Volatile var agentMessage = ""
         const val PORT = 8765
+        fun notifyReply(context: Context) {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            manager.createNotificationChannel(NotificationChannel("replies", "New chat replies", NotificationManager.IMPORTANCE_DEFAULT))
+            val open = PendingIntent.getActivity(context, 2, Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            val notification = Notification.Builder(context, "replies")
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle("Workspace Chat")
+                .setContentText("New message from your workspace agent")
+                .setAutoCancel(true)
+                .setContentIntent(open)
+                .build()
+            try { manager.notify(2, notification) } catch (_: SecurityException) {
+                // User has declined notifications; never block delivery of the chat reply.
+            }
+        }
     }
     private var server: ChatServer? = null
     private var tunnel: java.lang.Process? = null

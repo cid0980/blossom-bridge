@@ -9,6 +9,7 @@ import org.json.JSONObject
 
 /** Access is limited to one directory explicitly chosen with Android's system picker. */
 class FileStore(private val context: Context) {
+    fun context(): Context = context
     private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
     private fun root(): DocumentFile? = prefs.getString("folder_uri", null)?.let {
         DocumentFile.fromTreeUri(context, Uri.parse(it))?.takeIf { doc -> doc.isDirectory && doc.canRead() }

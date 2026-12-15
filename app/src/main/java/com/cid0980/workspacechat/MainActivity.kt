@@ -34,6 +34,7 @@ class MainActivity : Activity() {
     private lateinit var input: EditText
     private lateinit var menuButton: TextView
     private var lastRevision = -1L
+    private var scrollAfterSend = false
     private val clock = SimpleDateFormat("h:mm a", Locale.getDefault())
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
     private fun dp(n: Int) = (resources.displayMetrics.density * n + .5f).toInt()
@@ -98,7 +99,7 @@ class MainActivity : Activity() {
         root.addView(activityCard)
 
         val actions = row().apply { setPadding(dp(16), dp(4), dp(16), dp(2)) }
-        val urgent = label("⚡  Urgent", 13f, berry, true).apply {
+        val urgent = label("Urgent", 13f, berry, true).apply {
             gravity = Gravity.CENTER; background = bg(rose, 16); setPadding(dp(14), dp(9), dp(14), dp(9))
             setOnClickListener { send(true) }
         }
@@ -119,12 +120,22 @@ class MainActivity : Activity() {
             filters = arrayOf(android.text.InputFilter.LengthFilter(2000))
             imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
         }
+        val attach = label("+", 25f, blue, true).apply {
+            gravity = Gravity.CENTER; contentDescription = "Attach a file"
+            setOnClickListener {
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }, 27)
+            }
+        }
+        compose.addView(attach, LinearLayout.LayoutParams(dp(48), dp(48)))
         compose.addView(input, LinearLayout.LayoutParams(0, -2, 1f))
-        val send = label("➤", 24f, surface, true).apply {
+        val send = label("Send", 14f, surface, true).apply {
             background = bg(blue, 20); gravity = Gravity.CENTER
             contentDescription = "Send message"; setOnClickListener { send(false) }
         }
-        compose.addView(send, LinearLayout.LayoutParams(dp(42), dp(42)))
+        compose.addView(send, LinearLayout.LayoutParams(dp(56), dp(48)))
         root.addView(compose, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(16), dp(5), dp(16), dp(13)) })
         setContentView(root)
         if (android.os.Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
@@ -174,15 +185,18 @@ class MainActivity : Activity() {
                 setPadding(dp(14), dp(10), dp(14), dp(9))
             }
             bubble.addView(label(m.getString("text"), 15f).apply { maxWidth = dp(265); setTextIsSelectable(true) })
-            val footer = (if (m.optBoolean("urgent")) "⚡ Urgent  ·  " else "") + clock.format(Date(m.getLong("time_ms"))) +
-                (if (!agent) if (m.optBoolean("acknowledged")) "  ·  Read ✓✓" else "  ·  Pending" else "")
+            val footer = (if (m.optBoolean("urgent")) "Urgent  ·  " else "") + clock.format(Date(m.getLong("time_ms"))) +
+                (if (!agent) if (m.optBoolean("acknowledged")) "  ·  Read" else "  ·  Pending" else "")
             bubble.addView(label(footer, 11f, if (agent) muted else berry).apply {
                 setPadding(0, dp(5), 0, 0); gravity = Gravity.END
             })
             line.addView(bubble, LinearLayout.LayoutParams(-2, -2))
             messages.addView(line, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
         }
-        if (atBottom) scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+        if (atBottom || scrollAfterSend) {
+            scrollAfterSend = false
+            scroll.post { scroll.smoothScrollTo(0, messages.bottom) }
+        }
     }
     private fun renderActivity() {
         val working = ChatService.agentState == "working"
@@ -203,7 +217,7 @@ class MainActivity : Activity() {
             contentDescription = "Assistant working with a notebook"
         }, LinearLayout.LayoutParams(dp(118), dp(118)))
         val words = col().apply { setPadding(dp(10), 0, 0, 0) }
-        words.addView(label("✦  Agent working", 14f, blue, true))
+        words.addView(label("Agent working", 14f, blue, true))
         words.addView(label(ChatService.agentMessage.ifBlank { "Checking your workspace…" }, 13f, muted).apply { maxLines = 2 })
         panel.addView(words, LinearLayout.LayoutParams(0, -2, 1f))
         activityCard.addView(panel, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(16), dp(3), dp(16), dp(5)) })
@@ -215,7 +229,30 @@ class MainActivity : Activity() {
             val inbox = ChatService.inbox ?: throw IllegalStateException("Starting service; try again")
             inbox.add("user", text, urgent)
             input.text.clear()
+            input.requestFocus()
+            scrollAfterSend = true
+            lastRevision = inbox.revision
+            render(inbox)
         } catch (e: Exception) { Toast.makeText(this, e.message ?: "Could not send", Toast.LENGTH_SHORT).show() }
+    }
+    @Deprecated("Uses Android document picker for individually selected files")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != 27 || resultCode != RESULT_OK || data?.data == null) return
+        val uri = data.data!!
+        Thread {
+            try {
+                val inbox = ChatService.inbox ?: throw IllegalStateException("Bridge not ready")
+                // Save before announcing it in the inbox, using a unique ID from the clock.
+                val attachmentId = System.currentTimeMillis()
+                val meta = AttachmentStore(this).save(uri, attachmentId)
+                val text = "Attachment: ${meta.getString("name")} (${meta.getInt("size")} bytes). Download with GET /attachments/read?id=$attachmentId"
+                inbox.add("user", text)
+                runOnUiThread { scrollAfterSend = true; render(inbox); Toast.makeText(this, "File attached", Toast.LENGTH_SHORT).show() }
+            } catch (e: Exception) {
+                runOnUiThread { Toast.makeText(this, "Attachment failed: ${e.message}", Toast.LENGTH_LONG).show() }
+            }
+        }.start()
     }
     private fun copy(label: String, value: String?) {
         if (value == null) { Toast.makeText(this, "$label not ready", Toast.LENGTH_SHORT).show(); return }

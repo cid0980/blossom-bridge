@@ -27,3 +27,9 @@ The ⋯ menu opens Settings. Dark mode, version/developer info, start/stop, one-
 File access is **off until you choose a directory** using Android's system folder picker. No general storage permission, accessibility service, or screen capture is requested. `GET /files/list` lists direct files in that folder; `GET /files/read?name=...` reads one direct file as base64 JSON; `POST /files/write` with `{"name":"photo.jpg","mime":"image/jpeg","data_base64":"..."}` creates a new file (no overwrites). Maximum 8 MB per file. Revoke folder access in Settings at any time. Anyone with the bearer token can use these file endpoints while access is enabled: keep the token private and rotate it if exposed.
 
 The update button downloads the latest release, checks the APK package name, version and signing certificate, then opens Android's standard installer. Android requires you to approve installation and may ask you to enable installs from this app. It does not silently install updates.
+
+### Individual chat attachments
+
+Tap **+** beside the message field and choose one file in Android's document picker. The app copies that file (up to 8 MB) into private app storage and posts an inbox message containing its name and attachment ID. Authenticated agents can download it with `GET /attachments/read?id=<id>`, which returns base64 data and metadata. A selected attachment grants no access to other files. App-private attachment storage is bounded to 30 files or 100 MB, and existing attachments are not silently deleted. The phone UI currently displays the attachment announcement as a text bubble, not an image preview.
+
+Agent replies trigger a separate Android notification if the user allows notification permission. Message content is omitted from notification previews for privacy.
