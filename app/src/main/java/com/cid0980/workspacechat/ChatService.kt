@@ -80,11 +80,19 @@ class ChatService : Service() {
                 }.start()
                 tunnel = p; state = "Connecting to Cloudflare"
                 val pattern = Regex("https://[a-z0-9-]+\\.trycloudflare\\.com")
+                var candidate: String? = null
+                var registered = false
                 p.inputStream.bufferedReader().useLines { lines ->
                     for (line in lines) {
                         if (!active) break
-                        val found = pattern.find(line)?.value
-                        if (found != null) { url = found; state = "Tunnel online" }
+                        pattern.find(line)?.value?.let { candidate = it }
+                        if (line.contains("Registered tunnel connection", ignoreCase = true)) registered = true
+                        if (registered && candidate != null) {
+                            url = candidate
+                            state = "Tunnel connected"
+                        } else if (line.contains("ERR", ignoreCase = true) && !registered) {
+                            state = "Connecting: ${line.takeLast(100)}"
+                        }
                     }
                 }
                 p.waitFor()
