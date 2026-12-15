@@ -5,6 +5,11 @@ import (
 	"testing"
 )
 
+var expectedPublicResolvers = []string{
+	"1.1.1.1:53", "8.8.8.8:53", "9.9.9.9:53",
+	"[2606:4700:4700::1111]:53", "[2001:4860:4860::8888]:53", "[2620:fe::fe]:53",
+}
+
 func TestNormalizeDNSServer(t *testing.T) {
 	tests := []struct {
 		input string
@@ -34,6 +39,7 @@ func TestNormalizeDNSServer(t *testing.T) {
 }
 
 func TestParseDNSServers(t *testing.T) {
+	withAndroidDNS := append([]string{"192.0.2.53:53", "[2001:db8::53]:53"}, expectedPublicResolvers...)
 	tests := []struct {
 		name string
 		raw  string
@@ -42,25 +48,22 @@ func TestParseDNSServers(t *testing.T) {
 		{
 			name: "Android IPv4 and IPv6 precede public fallbacks",
 			raw:  "192.0.2.53,2001:db8::53,192.0.2.53",
-			want: []string{
-				"192.0.2.53:53", "[2001:db8::53]:53",
-				"1.1.1.1:53", "8.8.8.8:53", "9.9.9.9:53",
-			},
+			want: withAndroidDNS,
 		},
 		{
-			name: "empty uses public fallback",
+			name: "empty uses IPv4 and IPv6 public fallbacks",
 			raw:  "  ",
-			want: []string{"1.1.1.1:53", "8.8.8.8:53", "9.9.9.9:53"},
+			want: expectedPublicResolvers,
 		},
 		{
 			name: "loopback entries are discarded before public fallbacks",
 			raw:  "127.0.0.1,::1,[::1]:53",
-			want: []string{"1.1.1.1:53", "8.8.8.8:53", "9.9.9.9:53"},
+			want: expectedPublicResolvers,
 		},
 		{
 			name: "invalid entries use public fallbacks",
 			raw:  "not-an-ip,192.0.2.53:bad-port",
-			want: []string{"1.1.1.1:53", "8.8.8.8:53", "9.9.9.9:53"},
+			want: expectedPublicResolvers,
 		},
 	}
 	for _, test := range tests {

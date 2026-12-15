@@ -4,6 +4,7 @@ local.properties
 app/build/
 build/
 app/src/main/jniLibs/
+cloudflared-src/
 *.apk
 build.log
 build-error.md

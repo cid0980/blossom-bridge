@@ -34,7 +34,15 @@ class FileStore(private val context: Context) {
             ?: throw IllegalArgumentException("File not found in selected folder")
         require(file.length() in 0L..8_000_000L) { "File exceeds 8 MB limit" }
         val data = context.contentResolver.openInputStream(file.uri)?.use { stream ->
-            val bytes = stream.readBytes(); require(bytes.size <= 8_000_000); bytes
+            val output = java.io.ByteArrayOutputStream()
+            val chunk = ByteArray(16_384)
+            while (true) {
+                val count = stream.read(chunk)
+                if (count < 0) break
+                require(output.size() + count <= 8_000_000) { "File exceeds 8 MB limit" }
+                output.write(chunk, 0, count)
+            }
+            output.toByteArray()
         } ?: throw IllegalStateException("Cannot open file")
         return JSONObject().put("name",name).put("mime",file.type ?: "application/octet-stream")
             .put("data_base64",Base64.encodeToString(data,Base64.NO_WRAP))

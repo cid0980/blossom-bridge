@@ -3,6 +3,7 @@ package com.cid0980.workspacechat
 import android.app.*
 import android.content.*
 import android.net.ConnectivityManager
+import android.net.Network
 import android.os.*
 import android.util.Base64
 import java.io.File
@@ -18,10 +19,12 @@ class ChatService : Service() {
         @Volatile var inbox: Inbox? = null
         @Volatile var agentState = "idle"
         @Volatile var agentMessage = ""
+        @Volatile var tunnelDiagnostics = "No Cloudflare diagnostics yet"
         const val PORT = 8765
         private const val AUTO_FALLBACK_AFTER = 2
         private const val EDGE_GRACE_MS = 30_000L
         private const val RETRY_DELAY_MS = 4_000L
+        private const val MAX_DIAGNOSTIC_LINES = 12
         fun notifyReply(context: Context) {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.createNotificationChannel(NotificationChannel("replies", "New chat replies", NotificationManager.IMPORTANCE_DEFAULT))
@@ -44,13 +47,80 @@ class ChatService : Service() {
     @Volatile private var tunnel: java.lang.Process? = null
     @Volatile private var worker: Thread? = null
     @Volatile private var active = false
+    @Volatile private var tunnelNetwork: Network? = null
+    @Volatile private var tunnelDnsServers = ""
+    private val diagnosticLock = Any()
+    private val networkRestartHandler = Handler(Looper.getMainLooper())
+    private val networkRestart = Runnable {
+        if (active) {
+            state = "Network changed; restarting Cloudflare tunnel"
+            tunnel?.destroyForcibly()
+        }
+    }
+    private var networkCallbackRegistered = false
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            if (active && network != tunnelNetwork) scheduleNetworkRestart()
+        }
+
+        override fun onLost(network: Network) {
+            if (active && network == tunnelNetwork) scheduleNetworkRestart()
+        }
+
+        override fun onLinkPropertiesChanged(network: Network, linkProperties: android.net.LinkProperties) {
+            if (active && network == tunnelNetwork && usableDnsServers(linkProperties.dnsServers) != tunnelDnsServers) {
+                scheduleNetworkRestart()
+            }
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
-    override fun onCreate() { super.onCreate(); inbox = Inbox(this) }
+    override fun onCreate() {
+        super.onCreate()
+        inbox = Inbox(this)
+        try {
+            val manager = getSystemService(ConnectivityManager::class.java)
+                ?: throw IllegalStateException("Connectivity service unavailable")
+            manager.registerDefaultNetworkCallback(networkCallback)
+            networkCallbackRegistered = true
+        } catch (_: Exception) {
+            tunnelDiagnostics = "Could not monitor Android network changes; tunnel will retry on process exit"
+        }
+    }
+
+    private fun scheduleNetworkRestart() {
+        networkRestartHandler.removeCallbacks(networkRestart)
+        networkRestartHandler.postDelayed(networkRestart, 750L)
+    }
+
+    private fun recordTunnelDiagnostic(line: String) {
+        val relevant = listOf("ERR", "WARN", "error", "failed", "lookup", "DNS", "resolve", "timeout", "refused", "Registered tunnel connection", "Quick Tunnel")
+            .any { line.contains(it, ignoreCase = true) }
+        if (!relevant) return
+        val safe = line
+            .replace(Regex("https://[a-zA-Z0-9-]+\\.trycloudflare\\.com"), "[Quick Tunnel URL]")
+            .replace(Regex("(?i)(bearer\\s+)[^\\s]+")) { "${it.groupValues[1]}[redacted]" }
+            .replace(Regex("(?i)((?:token|password|secret)\\s*[=:]\\s*)[^\\s]+")) { "${it.groupValues[1]}[redacted]" }
+            .takeLast(240)
+        synchronized(diagnosticLock) {
+            val existing = tunnelDiagnostics.lines().filter { it.isNotBlank() && it != "No Cloudflare diagnostics yet" }
+            tunnelDiagnostics = (existing + safe).takeLast(MAX_DIAGNOSTIC_LINES).joinToString("\n")
+        }
+    }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "stop") { stopSelf(); return START_NOT_STICKY }
+        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+        if (intent?.action == "rotate_token") {
+            val updatedToken = prefs.getString("token", null)
+            if (active && updatedToken != null) {
+                server?.updateToken(updatedToken)
+                state = "Access token rotated; tunnel state unchanged"
+                return START_STICKY
+            }
+        }
         if (active) return START_STICKY
         active = true
-        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+        tunnelDiagnostics = "Starting Cloudflare Quick Tunnel"
         var token = prefs.getString("token", null)
         if (token == null) {
             val random = ByteArray(32).also { SecureRandom().nextBytes(it) }
@@ -89,24 +159,22 @@ class ChatService : Service() {
         }
         return file
     }
+    private fun usableDnsServers(addresses: List<java.net.InetAddress>?): String = addresses.orEmpty()
+        // Preserve usable IPv4 and IPv6 resolvers, including scoped IPv6 addresses,
+        // while never dialing Android's localhost DNS stubs from the child process.
+        .filter { address ->
+            !address.isLoopbackAddress && !address.isAnyLocalAddress && !address.isMulticastAddress
+        }
+        .mapNotNull { address -> address.hostAddress?.takeIf { it.isNotBlank() } }
+        .distinct()
+        .joinToString(",")
+
     private fun androidDnsServers(): String {
         return try {
             val manager = getSystemService(ConnectivityManager::class.java) ?: return ""
             val network = manager.activeNetwork ?: return ""
-            manager.getLinkProperties(network)?.dnsServers
-                // Match Connect-win's working Android strategy: prefer IPv4 DNS and
-                // never send raw DNS packets to localhost stubs such as ::1 or 127.0.0.1.
-                ?.filter { address ->
-                    address is java.net.Inet4Address &&
-                        !address.isLoopbackAddress &&
-                        !address.isAnyLocalAddress &&
-                        !address.isMulticastAddress
-                }
-                ?.mapNotNull { address -> address.hostAddress?.takeIf { it.isNotBlank() } }
-                ?.distinct()
-                ?.joinToString(",")
-                .orEmpty()
-        } catch (_: SecurityException) {
+            usableDnsServers(manager.getLinkProperties(network)?.dnsServers)
+        } catch (_: Exception) {
             ""
         }
     }
@@ -126,38 +194,44 @@ class ChatService : Service() {
                 val protocol = if (forceHttp2) "http2" else "auto"
                 val binary = File(applicationInfo.nativeLibraryDir, "libcloudflared.so")
                 check(binary.exists()) { "Tunnel binary missing" }
+                val manager = getSystemService(ConnectivityManager::class.java)
+                val network = manager?.activeNetwork
+                val dnsServers = androidDnsServers()
                 val cmd = listOf(
                     binary.absolutePath, "tunnel", "--no-autoupdate",
                     "--protocol", protocol,
-                    "--edge-ip-version", "4",
+                    "--edge-ip-version", "auto",
                     "--url", "http://127.0.0.1:$PORT"
                 )
                 val p = ProcessBuilder(cmd).directory(filesDir).redirectErrorStream(true).apply {
                     environment()["HOME"] = filesDir.absolutePath
-                    environment()["CONNECTWIN_DNS"] = androidDnsServers()
+                    environment()["CONNECTWIN_DNS"] = dnsServers
                     environment()["SSL_CERT_FILE"] = caFile().absolutePath
                     environment()["TUNNEL_METRICS"] = "127.0.0.1:0"
                 }.start()
                 process = p
                 tunnel = p
+                tunnelNetwork = network
+                tunnelDnsServers = dnsServers
                 val edgeRegistered = AtomicBoolean(false)
                 state = if (forceHttp2) "Connecting to Cloudflare (HTTP/2)" else "Connecting to Cloudflare (auto)"
+                val dnsCount = dnsServers.split(',').count { it.isNotBlank() }
+                recordTunnelDiagnostic("Starting $protocol tunnel with $dnsCount Android DNS resolver(s); public DNS fallback enabled")
 
-                if (!forceHttp2) {
-                    edgeWatch = Thread({
-                        try {
-                            Thread.sleep(EDGE_GRACE_MS)
-                            if (active && !edgeRegistered.get() && p.isAlive) {
-                                state = "No Cloudflare edge connection yet; retrying"
-                                p.destroy()
-                            }
-                        } catch (_: InterruptedException) {
-                            // The process exited or registered before the fallback deadline.
+                edgeWatch = Thread({
+                    try {
+                        Thread.sleep(EDGE_GRACE_MS)
+                        if (active && !edgeRegistered.get() && p.isAlive) {
+                            state = "No Cloudflare edge connection after 30s ($protocol); restarting"
+                            recordTunnelDiagnostic("No Cloudflare edge registration within ${EDGE_GRACE_MS / 1000}s using $protocol")
+                            p.destroyForcibly()
                         }
-                    }, "cloudflared-edge-watchdog").apply {
-                        isDaemon = true
-                        start()
+                    } catch (_: InterruptedException) {
+                        // The process exited or registered before the fallback deadline.
                     }
+                }, "cloudflared-edge-watchdog").apply {
+                    isDaemon = true
+                    start()
                 }
 
                 val pattern = Regex("https://[a-z0-9-]+\\.trycloudflare\\.com")
@@ -165,6 +239,7 @@ class ChatService : Service() {
                 p.inputStream.bufferedReader().useLines { lines ->
                     for (line in lines) {
                         if (!active) break
+                        recordTunnelDiagnostic(line)
                         pattern.find(line)?.value?.let { candidate = it }
                         if (line.contains("Registered tunnel connection", ignoreCase = true)) {
                             edgeRegistered.set(true)
@@ -196,18 +271,34 @@ class ChatService : Service() {
                 }
             } catch (e: Exception) {
                 if (active) state = "Tunnel error: ${e.message?.take(80)}"
+                recordTunnelDiagnostic("Tunnel process error: ${e.message?.take(180) ?: e.javaClass.simpleName}")
                 process?.destroyForcibly()
             } finally {
                 edgeWatch?.interrupt()
-                if (process != null && tunnel === process) tunnel = null
+                if (process != null && tunnel === process) {
+                    tunnel = null
+                    tunnelNetwork = null
+                    tunnelDnsServers = ""
+                }
             }
             url = null
             if (active) try { Thread.sleep(RETRY_DELAY_MS) } catch (_: InterruptedException) { break }
         }
     }
     override fun onDestroy() {
-        active = false; tunnel?.destroyForcibly(); worker?.interrupt(); server?.stop()
-        url = null; state = "Stopped"
+        active = false
+        networkRestartHandler.removeCallbacks(networkRestart)
+        if (networkCallbackRegistered) {
+            runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(networkCallback) }
+            networkCallbackRegistered = false
+        }
+        tunnel?.destroyForcibly()
+        worker?.interrupt()
+        server?.stop()
+        url = null
+        tunnelNetwork = null
+        tunnelDnsServers = ""
+        state = "Stopped"
         super.onDestroy()
     }
 }
