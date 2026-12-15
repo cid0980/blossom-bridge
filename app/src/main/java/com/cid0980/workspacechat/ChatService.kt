@@ -1,0 +1,95 @@
+package com.cid0980.workspacechat
+
+import android.app.*
+import android.content.*
+import android.os.*
+import android.util.Base64
+import java.io.File
+import java.security.KeyStore
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
+
+class ChatService : Service() {
+    companion object {
+        @Volatile var url: String? = null
+        @Volatile var state = "Stopped"
+        @Volatile var inbox: Inbox? = null
+        const val PORT = 8765
+    }
+    private var server: ChatServer? = null
+    private var tunnel: Process? = null
+    private var worker: Thread? = null
+    private var active = false
+    override fun onBind(intent: Intent?): IBinder? = null
+    override fun onCreate() { super.onCreate(); inbox = Inbox(this) }
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == "stop") { stopSelf(); return START_NOT_STICKY }
+        if (active) return START_STICKY
+        active = true
+        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+        var token = prefs.getString("token", null)
+        if (token == null) {
+            val random = ByteArray(32).also { SecureRandom().nextBytes(it) }
+            token = Base64.encodeToString(random, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+            prefs.edit().putString("token", token).commit()
+        }
+        val channel = NotificationChannel("bridge", "Workspace chat bridge", NotificationManager.IMPORTANCE_LOW)
+        (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(channel)
+        startForeground(1, Notification.Builder(this, "bridge").setContentTitle("Workspace chat is running")
+            .setContentText("Token-protected HTTPS chat").setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)).build())
+        try {
+            server = ChatServer(inbox!!, token).also { it.start(SOCKET_READ_TIMEOUT, false) }
+            state = "HTTP ready; starting tunnel"
+            worker = Thread { tunnelLoop() }.also { it.start() }
+        } catch (e: Exception) { state = "Server failed: ${e.javaClass.simpleName}"; stopSelf() }
+        return START_STICKY
+    }
+    private fun caFile(): File {
+        val file = File(filesDir, "ca.pem")
+        if (file.length() > 10000) return file
+        val store = KeyStore.getInstance("AndroidCAStore").also { it.load(null, null) }
+        file.bufferedWriter().use { writer ->
+            val aliases = store.aliases()
+            while (aliases.hasMoreElements()) {
+                val cert = store.getCertificate(aliases.nextElement()) as? X509Certificate ?: continue
+                writer.appendLine("-----BEGIN CERTIFICATE-----")
+                writer.appendLine(Base64.encodeToString(cert.encoded, Base64.NO_WRAP).chunked(64).joinToString("\n"))
+                writer.appendLine("-----END CERTIFICATE-----")
+            }
+        }
+        return file
+    }
+    private fun tunnelLoop() {
+        while (active) {
+            try {
+                url = null
+                val binary = File(applicationInfo.nativeLibraryDir, "libcloudflared.so")
+                check(binary.exists()) { "Tunnel binary missing" }
+                val cmd = listOf(binary.absolutePath, "tunnel", "--no-autoupdate", "--protocol", "http2", "--url", "http://127.0.0.1:$PORT")
+                val p = ProcessBuilder(cmd).redirectErrorStream(true).apply {
+                    environment()["SSL_CERT_FILE"] = caFile().absolutePath
+                    environment()["TUNNEL_METRICS"] = "127.0.0.1:0"
+                }.start()
+                tunnel = p; state = "Connecting to Cloudflare"
+                val pattern = Regex("https://[a-z0-9-]+\\.trycloudflare\\.com")
+                p.inputStream.bufferedReader().useLines { lines ->
+                    for (line in lines) {
+                        if (!active) break
+                        val found = pattern.find(line)?.value
+                        if (found != null) { url = found; state = "Tunnel online" }
+                    }
+                }
+                p.waitFor()
+                if (active) state = "Tunnel disconnected; retrying"
+            } catch (e: Exception) { if (active) state = "Tunnel error: ${e.message?.take(80)}" }
+            url = null
+            if (active) try { Thread.sleep(4000) } catch (_: InterruptedException) { break }
+        }
+    }
+    override fun onDestroy() {
+        active = false; tunnel?.destroyForcibly(); worker?.interrupt(); server?.stop()
+        url = null; state = "Stopped"
+        super.onDestroy()
+    }
+}

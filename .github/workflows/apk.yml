@@ -1,0 +1,42 @@
+name: Build debug APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: cloudflare/cloudflared
+          ref: 2026.10.7
+          path: cloudflared-src
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: cloudflared-src/go.mod
+          cache: false
+      - name: Compile Android-compatible tunnel binary
+        run: |
+          cp cloudflared_patch/android_init.go cloudflared-src/cmd/cloudflared/
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          cd cloudflared-src
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags='-s -w' -o ../app/src/main/jniLibs/arm64-v8a/libcloudflared.so ./cmd/cloudflared
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+      - name: Build
+        run: gradle --no-daemon assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: workspace-live-chat-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

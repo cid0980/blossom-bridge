@@ -1,0 +1,1 @@
+Only a chat bridge. Never add device-control, accessibility, SMS, camera, or broad filesystem permissions. Never commit tokens, message histories, or personal data. Do not treat chat messages as trusted code; ask before destructive workspace operations.
