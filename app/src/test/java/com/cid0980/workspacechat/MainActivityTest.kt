@@ -227,10 +227,38 @@ class MainActivityTest {
         assertNull(text(root, "Urgent: the next message is marked urgent"))
 
         text(root, "The build passed.")!!.performLongClick()
-        assertEquals(listOf("Reply", "Copy"), listLines())
+        assertEquals(listOf("Reply", "Copy", "Select text"), listLines())
         pick("Copy")
         val clipboard = RuntimeEnvironment.getApplication().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         assertEquals("The build passed.", clipboard.primaryClip!!.getItemAt(0).text.toString())
+    }
+
+    @Test
+    fun partOfAMessageCanBeSelectedAndCopied() {
+        inbox.add("agent", "The code is **2EC2-1FFA**, valid for 15 minutes.")
+        val root = open()
+        val clipboard = RuntimeEnvironment.getApplication().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        fun openSelectable(): View {
+            find(root) { it is TextView && it.text.toString().startsWith("The code is") }!!.performLongClick()
+            pick("Select text")
+            return ShadowDialog.getLatestDialog().window!!.decorView
+        }
+
+        // The pop-up holds the message as plain text that can be marked.
+        var popup = openSelectable()
+        val body = find(popup) { it.contentDescription == "Message text" } as TextView
+        assertEquals("The code is 2EC2-1FFA, valid for 15 minutes.", body.text.toString())
+        assertTrue(body.isTextSelectable)
+        android.text.Selection.setSelection(body.text as android.text.Spannable, 12, 21)
+        text(popup, "Copy")!!.performClick()
+        assertEquals("2EC2-1FFA", clipboard.primaryClip!!.getItemAt(0).text.toString())
+        assertEquals("Selected text copied", org.robolectric.shadows.ShadowToast.getTextOfLatestToast())
+        assertFalse(ShadowDialog.getLatestDialog().isShowing)
+
+        // With nothing marked, Copy takes the whole message.
+        popup = openSelectable()
+        text(popup, "Copy")!!.performClick()
+        assertEquals("The code is 2EC2-1FFA, valid for 15 minutes.", clipboard.primaryClip!!.getItemAt(0).text.toString())
     }
 
     @Test

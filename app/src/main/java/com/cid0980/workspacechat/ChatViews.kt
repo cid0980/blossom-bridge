@@ -31,7 +31,7 @@ import android.widget.ScrollView
 // Small drawn pieces of the chat screen. Every icon is a shape, so nothing depends on a font glyph.
 
 internal class IconDrawable(private val kind: Kind, color: Int, private val stroke: Float) : Drawable() {
-    enum class Kind { SEND, PLUS, CLOSE, MENU, UP, DOWN, SEARCH, REPLY, COPY, SETTINGS, MOON, SUN, FILE, URGENT, PICTURE, NEXT, CHECK }
+    enum class Kind { SEND, PLUS, CLOSE, MENU, UP, DOWN, SEARCH, REPLY, COPY, SETTINGS, MOON, SUN, FILE, URGENT, PICTURE, NEXT, CHECK, SELECT }
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND; strokeWidth = stroke; this.color = color
@@ -72,6 +72,12 @@ internal class IconDrawable(private val kind: Kind, color: Int, private val stro
                 // A sheet in front, and the corner of the one behind it.
                 canvas.drawRoundRect(x - u, y - u * .45f, x + u * .45f, y + u, u * .3f, u * .3f, paint)
                 lines(canvas, x - u * .4f, y - u, x + u, y - u, x + u, y + u * .4f)
+            }
+            Kind.SELECT -> {
+                // The text cursor: an upright stroke with a bar at each end.
+                lines(canvas, x, y - u, x, y + u)
+                lines(canvas, x - u * .55f, y - u, x + u * .55f, y - u)
+                lines(canvas, x - u * .55f, y + u, x + u * .55f, y + u)
             }
             Kind.SETTINGS -> {
                 // Two sliders.

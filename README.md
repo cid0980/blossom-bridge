@@ -27,7 +27,7 @@ The agent checks between workspace operations; the bridge does **not** cause Are
 
 ## In the chat
 
-- **Reply to one message:** drag a message to the right, or hold it and choose **Reply**. It is quoted above the typing box and travels with the next message as `reply_to`. Holding a message also offers **Copy**.
+- **Reply to one message:** drag a message to the right, or hold it and choose **Reply**. It is quoted above the typing box and travels with the next message as `reply_to`. Holding a message also offers **Copy** for the whole message and **Select text**, which opens the message as plain text in a pop-up: hold a word, drag the handles and copy just that part (a login code out of a sentence, for example).
 - **Pictures:** photos the user attaches and pictures from `POST /chat/image` are shown in the chat. A tap opens the picture full screen, where it can be pinched or double-tapped to zoom. Other files stay a file card.
 - **Search:** ⋯ → **Search the chat** marks every match and steps through the messages that contain it, newest first. A match inside a folded reply opens it.
 - **Cards above the typing box**, one at a time: *The bridge has a new address* (the tunnel restarted, and the address an agent last reached the app on is no longer the current one; **Copy new connection** copies the current URL and token for pasting into Arena, so clear the clipboard afterwards), *The bridge is offline* (after ten seconds without a tunnel), and *No agent is listening right now* (messages are waiting and no agent has been seen).

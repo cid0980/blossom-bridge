@@ -523,7 +523,54 @@ class MainActivity : Activity() {
         showList(anchor, !agent, listOf(
             Choice(IconDrawable.Kind.REPLY, "Reply") { startQuote(id, agent, quote) },
             Choice(IconDrawable.Kind.COPY, "Copy") { copy(copyText, "Message copied") },
+            Choice(IconDrawable.Kind.SELECT, "Select text") { showSelectable(copyText) },
         ))
+    }
+
+    /**
+     * Opens one message as plain text you can mark: hold a word, drag the handles, then copy just that part.
+     * Bubbles themselves stay unselectable, because holding one opens the menu and dragging one answers it.
+     */
+    private fun showSelectable(text: String) {
+        val hairline = if (dark) Color.argb(15, 255, 255, 255) else Color.argb(16, 58, 43, 48)
+        val edge = dp(22)
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val card = col().apply {
+            setPadding(0, dp(20), 0, dp(12)); clipToOutline = true
+            background = bg(c.surface, 22).apply { if (dark) setStroke(dp(1), hairline) }
+        }
+        card.addView(label("Select text", 18f, c.ink, true).apply { setPadding(edge, 0, edge, dp(4)) })
+        card.addView(label("Hold a word, then drag the handles.", 12.5f, c.muted).apply { setPadding(edge, 0, edge, dp(10)) })
+        val body = label(text, 15.5f).apply {
+            setLineSpacing(0f, 1.2f); setPadding(edge, dp(4), edge, dp(8))
+            setTextIsSelectable(true); highlightColor = tint(c.accent, 90)
+            contentDescription = "Message text"
+        }
+        // A long message scrolls between the title and the buttons, which stay where they are.
+        card.addView(ScrollView(this).apply { addView(body) }, LinearLayout.LayoutParams(-1, 0, 1f))
+        fun button(text: String, color: Int, fillColor: Int?, tap: () -> Unit) = label(text, 14f, color, true).apply {
+            gravity = Gravity.CENTER; minHeight = dp(40); minWidth = dp(76); setPadding(dp(18), 0, dp(18), 0)
+            background = RippleDrawable(ColorStateList.valueOf(tint(c.accent, 56)), fillColor?.let { bg(it, 20) }, bg(Color.WHITE, 20))
+            setOnClickListener { tap() }
+        }
+        val buttons = row().apply { gravity = Gravity.END; setPadding(dp(14), dp(10), dp(14), 0) }
+        buttons.addView(button("Close", c.muted, null) { dialog.dismiss() })
+        // With words marked the button copies those; with nothing marked it copies the whole message.
+        buttons.addView(button("Copy", Color.WHITE, c.send) {
+            val from = minOf(body.selectionStart, body.selectionEnd)
+            val to = maxOf(body.selectionStart, body.selectionEnd)
+            if (from in 0 until to) copy(body.text.substring(from, to), "Selected text copied") else copy(text, "Message copied")
+            dialog.dismiss()
+        }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
+        card.addView(buttons)
+        dialog.setContentView(card, ViewGroup.LayoutParams(-1, -2))
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setLayout(minOf(resources.displayMetrics.widthPixels - dp(40), dp(440)), -2)
+            setDimAmount(.6f)
+        }
+        dialog.show()
     }
 
     /** Scrolls to a message that is still in the chat and blinks it once. */
