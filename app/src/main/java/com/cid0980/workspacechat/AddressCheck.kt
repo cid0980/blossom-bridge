@@ -88,7 +88,7 @@ internal object AddressCheck {
 internal class AddressWatch(val address: String, val startedMs: Long) {
     enum class Action {
         NONE,
-        /** Give the address to the user: it answers, or it could not be checked from this phone. */
+        /** The address answers: for the first time, or again after it was hidden. */
         SHOW,
         /** Take the address off the screen while it does not answer. */
         HIDE,
@@ -98,11 +98,13 @@ internal class AddressWatch(val address: String, val startedMs: Long) {
 
     /** The address has answered at least once. */
     var confirmed = false; private set
-    /** The address is on screen for the user to copy. */
-    var shown = false; private set
+    /**
+     * The address is on screen for the user to copy. A new one is there from the start, marked as not live
+     * yet, so it can be pasted in Arena while Cloudflare is still publishing it.
+     */
+    var shown = true; private set
     private var fails = 0
     private var failingSince = 0L
-    private var elsewhereSince = 0L
     @Volatile private var hurryUntil = 0L
     private var lastOutcome: AddressCheck.Outcome? = null
     private var lastMs = -1L
@@ -115,19 +117,13 @@ internal class AddressWatch(val address: String, val startedMs: Long) {
         if (result.outcome == AddressCheck.Outcome.NO_NETWORK) return Action.NONE
         lastOutcome = result.outcome; lastMs = result.ms; lastDetail = result.detail
         if (result.outcome == AddressCheck.Outcome.ANSWERED) {
-            confirmed = true; fails = 0; failingSince = 0L
-            if (shown) return Action.NONE
-            shown = true
-            return Action.SHOW
+            val news = !confirmed || !shown
+            confirmed = true; shown = true; fails = 0; failingSince = 0L
+            return if (news) Action.SHOW else Action.NONE
         }
-        if (!confirmed) {
-            // A new address: Cloudflare has not published it yet, or this phone cannot look it up.
-            if (result.outcome == AddressCheck.Outcome.PUBLISHED_ELSEWHERE && elsewhereSince == 0L) elsewhereSince = now
-            val cannotCheck = (elsewhereSince != 0L && now - elsewhereSince >= ELSEWHERE_AFTER_MS) || now - startedMs >= UNCHECKED_AFTER_MS
-            if (shown || !cannotCheck) return Action.NONE
-            shown = true
-            return Action.SHOW
-        }
+        // A new address: Cloudflare has not published it yet, or this phone cannot look it up. It stays on
+        // screen and is never thrown away for a new one, because a new one starts the same wait again.
+        if (!confirmed) return Action.NONE
         fails++
         if (failingSince == 0L) failingSince = now
         val patience = if (now < hurryUntil) HURRIED_RESTART_AFTER_MS else RESTART_AFTER_MS
@@ -138,7 +134,7 @@ internal class AddressWatch(val address: String, val startedMs: Long) {
 
     /** How long to wait before the next check. */
     fun nextDelayMs(now: Long): Long = when {
-        !confirmed -> if (now - startedMs < 60_000L) 5_000L else if (now - startedMs < UNCHECKED_AFTER_MS) 10_000L else 60_000L
+        !confirmed -> if (now - startedMs < 60_000L) 5_000L else if (now - startedMs < PATIENT_AFTER_MS) 10_000L else 60_000L
         fails > 0 -> 15_000L
         else -> INTERVAL_MS
     }
@@ -147,13 +143,14 @@ internal class AddressWatch(val address: String, val startedMs: Long) {
     fun words(now: Long): String = when {
         lastOutcome == null -> "Not checked yet"
         lastOutcome == AddressCheck.Outcome.ANSWERED -> if (lastMs >= 0) "Answered in $lastMs ms" else "Answering: your agent just used it"
-        !confirmed && shown -> "Could not be checked from this phone ($lastDetail)"
-        !confirmed -> "Waiting for Cloudflare to publish it (${ChatUi.waited(now - startedMs)})"
+        !confirmed && lastOutcome == AddressCheck.Outcome.NOT_PUBLISHED -> "Not live yet: Cloudflare has not published it (${ChatUi.waited(now - startedMs)})"
+        !confirmed && lastOutcome == AddressCheck.Outcome.PUBLISHED_ELSEWHERE -> "Published, but this phone's DNS does not know it yet (${ChatUi.waited(now - startedMs)})"
+        !confirmed -> "Not live yet: $lastDetail (${ChatUi.waited(now - startedMs)})"
         else -> "No answer for ${ChatUi.waited(now - failingSince)} ($lastDetail)"
     }
 
-    /** What the bridge status says while a new address is not usable yet. */
-    fun waitingState(now: Long): String = "Waiting for Cloudflare to publish the new address (${ChatUi.waited(now - startedMs)})"
+    /** What the bridge status says while a new address does not answer yet. */
+    fun waitingState(now: Long): String = "New address, not live yet (${ChatUi.waited(now - startedMs)})"
 
     companion object {
         const val INTERVAL_MS = 60_000L
@@ -164,9 +161,7 @@ internal class AddressWatch(val address: String, val startedMs: Long) {
         const val RESTART_AFTER_MS = 180_000L
         const val HURRIED_RESTART_AFTER_MS = 60_000L
         const val HURRY_FOR_MS = 120_000L
-        /** Public DNS has the address but this phone's DNS still does not: after this long it is shown unchecked. */
-        const val ELSEWHERE_AFTER_MS = 90_000L
-        /** An address that never answered is shown anyway after this long, and says that it is unchecked. */
-        const val UNCHECKED_AFTER_MS = 900_000L
+        /** An address that still has not answered after this long is checked once a minute, like any other. */
+        const val PATIENT_AFTER_MS = 900_000L
     }
 }

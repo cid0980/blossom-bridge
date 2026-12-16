@@ -10,6 +10,7 @@ import android.widget.TextView
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -206,6 +207,16 @@ class SettingsActivityTest {
             assertNotNull(text(root, "Answered in 23 ms"))
             assertFalse(rowOf(root, "Address check").isClickable)
 
+            // A new address is on screen before it answers, and the badge says that it is not live yet.
+            assertNotNull(text(root, "Connected"))
+            ChatService.addressPending = true
+            ChatService.addressCheck = "Not live yet: Cloudflare has not published it (2 min)"
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
+            assertNotNull(text(root, "Not live yet"))
+            assertNull(text(root, "Connected"))
+            assertNotNull(text(root, "Not live yet: Cloudflare has not published it (2 min)"))
+            ChatService.addressPending = false
+
             // On unless you switch it off; the choice is saved for the bridge to read.
             val awake = rowOf(root, "Keep the phone awake")
             assertEquals("On", awake.stateDescription)
@@ -223,6 +234,7 @@ class SettingsActivityTest {
             assertEquals("package:${app.packageName}", asked.dataString)
         } finally {
             ChatService.addressCheck = "Not checked yet"
+            ChatService.addressPending = false
             ChatService.state = "Tunnel connected"
         }
     }

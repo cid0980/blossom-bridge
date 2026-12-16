@@ -128,6 +128,7 @@ class MainActivity : Activity() {
     private var listWasShown: Boolean? = null
     private var turnChevron = false
     private var lastNotice = ChatUi.Notice.NONE
+    private var lastNoticePending = false
     private var offlineSince = 0L
     private val searchHits = ArrayList<Row>()
     private var searchIndex = -1
@@ -202,7 +203,9 @@ class MainActivity : Activity() {
             val lastSeen = ChatService.lastAgentSeenMs
             val presence = ChatUi.presence(now, lastSeen, ChatService.agentState)
             val present = presence == ChatUi.Presence.WORKING || presence == ChatUi.Presence.LISTENING
-            setText(status, ChatUi.headerStatus(online, ChatService.state, presence, now, lastSeen, unread))
+            // A new address that does not answer yet says so instead of talking about an agent that cannot be there.
+            val pending = online && ChatService.addressPending
+            setText(status, if (pending) ChatService.state else ChatUi.headerStatus(online, ChatService.state, presence, now, lastSeen, unread))
             val dotColor = if (!online) Color.rgb(214, 200, 205) else if (present) Color.rgb(127, 224, 174) else Color.rgb(240, 196, 110)
             if (dotColor != lastDotColor) { lastDotColor = dotColor; statusDot.background = oval(dotColor) }
             if (online) offlineSince = 0L else if (offlineSince == 0L) offlineSince = now
@@ -1148,8 +1151,9 @@ class MainActivity : Activity() {
 
     /** The card above the typing box: the bridge got a new address, the bridge is offline, or nobody is listening. */
     private fun renderNotice(kind: ChatUi.Notice) {
-        if (kind == lastNotice) return
-        lastNotice = kind
+        val pending = ChatService.addressPending
+        if (kind == lastNotice && pending == lastNoticePending) return
+        lastNotice = kind; lastNoticePending = pending
         notice.removeAllViews()
         show(notice, kind != ChatUi.Notice.NONE)
         val head = row().apply { setPadding(dp(8), dp(8), dp(4), dp(8)) }
@@ -1161,7 +1165,7 @@ class MainActivity : Activity() {
         when (kind) {
             ChatUi.Notice.ADDRESS -> {
                 head.addView(picture(R.drawable.character_waiting, 14, "Assistant waiting"), LinearLayout.LayoutParams(dp(44), dp(44)))
-                head.addView(words("The bridge has a new address", "Arena still has the old one. Copy the new connection and paste it there."),
+                head.addView(words("The bridge has a new address", ChatUi.addressCardDetail(pending)),
                     LinearLayout.LayoutParams(0, -2, 1f))
                 head.addView(icon(IconDrawable.Kind.CLOSE, c.muted, "Hide this card").apply {
                     setOnClickListener {
@@ -1198,7 +1202,8 @@ class MainActivity : Activity() {
         if (url == null || token == null) { Toast.makeText(this, "Bridge not connected yet", Toast.LENGTH_SHORT).show(); return }
         val clip = ClipData.newPlainText(
             "Blossom Bridge connection",
-            "The Blossom Bridge address changed. Use this connection from now on.\nURL: $url\nToken: $token",
+            "The Blossom Bridge address changed. Use this connection from now on.\n" +
+                (if (ChatService.addressPending) ChatUi.NOT_LIVE_NOTE + "\n" else "") + "URL: $url\nToken: $token",
         )
         clip.description.extras = android.os.PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
         (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(clip)

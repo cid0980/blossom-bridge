@@ -354,6 +354,18 @@ object ChatUi {
 
     enum class Notice { NONE, ADDRESS, OFFLINE, AWAY }
 
+    /**
+     * Goes with a connection that is copied before the address has answered, so the agent on the other side
+     * keeps trying for a while instead of reporting a dead tunnel.
+     */
+    const val NOT_LIVE_NOTE = "This address is new and may not answer for several minutes (DNS error or HTTP 530 until then). " +
+        "Try /health every 15 seconds for up to 10 minutes before you report it as unavailable."
+
+    /** What the new-address card says under its title. */
+    fun addressCardDetail(pending: Boolean): String =
+        if (pending) "Cloudflare is still publishing it, which can take a few minutes. You can already copy it and paste it in Arena."
+        else "Arena still has the old one. Copy the new connection and paste it there."
+
     /** A tunnel that drops for a moment reconnects by itself; the offline card waits this long before it speaks up. */
     const val OFFLINE_CARD_AFTER_MS = 10_000L
 

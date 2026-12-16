@@ -246,11 +246,13 @@ class SettingsActivity : Activity() {
         val url = ChatService.url
         val state = ChatService.state
         val check = ChatService.addressCheck
-        val key = "$url|$state|$check"
+        val pending = url != null && ChatService.addressPending
+        val key = "$url|$state|$check|$pending"
         if (key == statusKey) return
         statusKey = key
         checkDetail?.text = if (state == "Stopped") "The bridge is stopped" else check
         val (word, color) = when {
+            pending -> "Not live yet" to palette.away
             url != null -> "Connected" to palette.online
             state == "Stopped" -> "Stopped" to muted
             else -> "Connecting" to palette.away
@@ -305,7 +307,8 @@ class SettingsActivity : Activity() {
         copyLine("Copy connection details", "The HTTPS address and the token together", "Blossom Bridge connection") {
             val url=ChatService.url
             val token=prefs.getString("token",null)
-            if(url==null || token==null) { notice("Bridge not connected yet"); null } else "URL: $url\nToken: $token"
+            if(url==null || token==null) { notice("Bridge not connected yet"); null }
+            else (if (ChatService.addressPending) ChatUi.NOT_LIVE_NOTE + "\n" else "") + "URL: $url\nToken: $token"
         }
         copyLine("Copy prompt for a new Arena chat", "Project handoff, current address and token", "Blossom Bridge new Arena prompt") {
             val url = ChatService.url
@@ -316,7 +319,7 @@ class SettingsActivity : Activity() {
             } else """Read the Blossom Bridge project handoff first:
 https://github.com/cid0980/workspace-live-chat/blob/main/AGENTS.md
 
-This is my current phone chat connection. Use it to check /health and /chat/unread, read and acknowledge my messages, and reply in the app during this Arena turn. Do not put the token in Git or a URL. If the tunnel is unavailable, tell me rather than claiming delivery.
+This is my current phone chat connection. Use it to check /health and /chat/unread, read and acknowledge my messages, and reply in the app during this Arena turn. Do not put the token in Git or a URL. If the tunnel is unavailable, tell me rather than claiming delivery.${if (ChatService.addressPending) "\n\n" + ChatUi.NOT_LIVE_NOTE else ""}
 
 URL: $url
 Token: $token""".trimIndent()

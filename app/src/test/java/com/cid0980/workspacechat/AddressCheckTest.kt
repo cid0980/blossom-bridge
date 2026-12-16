@@ -56,11 +56,14 @@ class AddressCheckTest {
     }
 
     @Test
-    fun aNewAddressIsShownOnlyOnceItAnswers() {
+    fun aNewAddressIsOnScreenAtOnceAndMarkedNotLiveUntilItAnswers() {
         val watch = AddressWatch(address, t0)
-        assertFalse(watch.shown)
+        // It can be copied and pasted in Arena while Cloudflare is still publishing it.
+        assertTrue(watch.shown)
+        assertFalse(watch.confirmed)
         assertEquals("Not checked yet", watch.words(t0))
-        // Registered with Cloudflare, but the name does not exist yet: checked often, never shown, never restarted.
+        assertEquals("New address, not live yet (0 s)", watch.waitingState(t0))
+        // Registered with Cloudflare, but the name does not exist yet: checked often, never hidden, never restarted.
         assertEquals(5_000L, watch.nextDelayMs(t0 + 10_000L))
         assertEquals(10_000L, watch.nextDelayMs(t0 + 120_000L))
         var now = t0
@@ -68,9 +71,10 @@ class AddressCheckTest {
             now += 10_000L
             assertEquals(AddressWatch.Action.NONE, watch.record(now, unpublished()))
         }
-        assertFalse(watch.shown)
-        assertEquals("Waiting for Cloudflare to publish it (6 min)", watch.words(now))
-        assertEquals("Waiting for Cloudflare to publish the new address (6 min)", watch.waitingState(now))
+        assertTrue(watch.shown)
+        assertFalse(watch.confirmed)
+        assertEquals("Not live yet: Cloudflare has not published it (6 min)", watch.words(now))
+        assertEquals("New address, not live yet (6 min)", watch.waitingState(now))
 
         assertEquals(AddressWatch.Action.SHOW, watch.record(now + 10_000L, answered(231L)))
         assertTrue(watch.shown && watch.confirmed)
@@ -152,31 +156,26 @@ class AddressCheckTest {
     }
 
     @Test
-    fun anAddressThisPhoneCannotCheckIsStillHandedOverAndNeverRestarted() {
+    fun anAddressThatNeverAnswersStaysAndIsNeverRestarted() {
         // Public DNS knows the name but the phone's own DNS does not (a filter, for instance).
         val blocked = AddressWatch(address, t0)
         val elsewhere = AddressCheck.Result(AddressCheck.Outcome.PUBLISHED_ELSEWHERE, 9L, "this phone's DNS does not know the address")
-        assertEquals(AddressWatch.Action.NONE, blocked.record(t0 + 300_000L, unpublished()))
-        assertEquals(AddressWatch.Action.NONE, blocked.record(t0 + 400_000L, elsewhere))
-        assertEquals(AddressWatch.Action.NONE, blocked.record(t0 + 460_000L, elsewhere))
-        assertEquals(AddressWatch.Action.SHOW, blocked.record(t0 + 400_000L + AddressWatch.ELSEWHERE_AFTER_MS, elsewhere))
-        assertTrue(blocked.shown)
-        assertFalse(blocked.confirmed)
-        assertEquals("Could not be checked from this phone (this phone's DNS does not know the address)", blocked.words(t0 + 500_000L))
-        var now = t0 + 500_000L
+        assertEquals(AddressWatch.Action.NONE, blocked.record(t0 + 120_000L, failed()))
+        assertEquals("Not live yet: HTTP 530 (2 min)", blocked.words(t0 + 120_000L))
+        var now = t0 + 120_000L
         repeat(50) {
             now += 60_000L
             assertEquals(AddressWatch.Action.NONE, blocked.record(now, elsewhere))
         }
         assertTrue(blocked.shown)
-
-        // Nothing at all can be learned: after a quarter of an hour the address is shown, marked as unchecked.
-        val unknown = AddressWatch(address, t0)
-        assertEquals(AddressWatch.Action.NONE, unknown.record(t0 + AddressWatch.UNCHECKED_AFTER_MS - 1_000L, unpublished()))
-        assertEquals(AddressWatch.Action.SHOW, unknown.record(t0 + AddressWatch.UNCHECKED_AFTER_MS, unpublished()))
-        assertEquals(60_000L, unknown.nextDelayMs(t0 + AddressWatch.UNCHECKED_AFTER_MS))
-        // When it does answer later, it is confirmed from then on.
-        assertEquals(AddressWatch.Action.NONE, unknown.record(t0 + AddressWatch.UNCHECKED_AFTER_MS + 60_000L, answered()))
-        assertTrue(unknown.confirmed)
+        assertFalse(blocked.confirmed)
+        assertEquals("Published, but this phone's DNS does not know it yet (52 min)", blocked.words(now))
+        // After a quarter of an hour it is asked once a minute, like an address that works.
+        assertEquals(10_000L, blocked.nextDelayMs(t0 + AddressWatch.PATIENT_AFTER_MS - 1_000L))
+        assertEquals(60_000L, blocked.nextDelayMs(t0 + AddressWatch.PATIENT_AFTER_MS))
+        // When it does answer, that is news once, and it is confirmed from then on.
+        assertEquals(AddressWatch.Action.SHOW, blocked.record(now + 60_000L, answered()))
+        assertEquals(AddressWatch.Action.NONE, blocked.record(now + 120_000L, answered()))
+        assertTrue(blocked.confirmed)
     }
 }

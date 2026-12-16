@@ -478,6 +478,36 @@ class MainActivityTest {
     }
 
     @Test
+    fun aNewAddressCanBeCopiedBeforeItIsLiveAndSaysSo() {
+        val app = RuntimeEnvironment.getApplication()
+        app.getSharedPreferences("settings", 0).edit()
+            .putString("agent_url", "https://old.trycloudflare.com").putString("token", "test-token").commit()
+        ChatService.addressPending = true
+        ChatService.state = "New address, not live yet (2 min)"
+        try {
+            val root = open()
+            // The header does not talk about an agent that cannot be there yet.
+            assertNotNull(text(root, "New address, not live yet (2 min)"))
+            assertNotNull(text(root, ChatUi.addressCardDetail(true)))
+            text(root, "Copy new connection")!!.performClick()
+            val copied = (app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip!!.getItemAt(0).text.toString()
+            // The agent is told to keep trying, and the secret still comes last.
+            assertTrue(copied, ChatUi.NOT_LIVE_NOTE in copied)
+            assertTrue(copied.endsWith("URL: https://example.trycloudflare.com\nToken: test-token"))
+
+            // Once it answers, the card goes back to its usual words.
+            ChatService.addressPending = false
+            ChatService.state = "Tunnel connected"
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
+            assertNull(text(root, ChatUi.addressCardDetail(true)))
+            assertNotNull(text(root, ChatUi.addressCardDetail(false)))
+        } finally {
+            ChatService.addressPending = false
+            ChatService.state = "Tunnel connected"
+        }
+    }
+
+    @Test
     fun waitingMessagesWithNoAgentShowTheAwayCard() {
         ChatService.lastAgentSeenMs = 0L
         inbox.add("user", "Anyone there?")

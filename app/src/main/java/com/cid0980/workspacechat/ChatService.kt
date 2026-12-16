@@ -27,6 +27,8 @@ class ChatService : Service() {
         @Volatile var tunnelDiagnostics = "No Cloudflare diagnostics yet"
         /** What the last request to the bridge's own public address found. */
         @Volatile var addressCheck = "Not checked yet"
+        /** The address on screen is new and has not answered a request yet. */
+        @Volatile var addressPending = false
         const val KEY_STAY_AWAKE = "stay_awake"
         const val PORT = 8765
         private const val AUTO_FALLBACK_AFTER = 2
@@ -306,8 +308,9 @@ class ChatService : Service() {
     }
 
     /**
-     * Asks for the bridge's own public address: often while it is new, once a minute after that. The address
-     * is shown when it answers, taken away while it does not, and the tunnel is replaced when it stays dead.
+     * Asks for the bridge's own public address: often while it is new, once a minute after that. A new address
+     * is marked as not live until it answers; one that worked is taken away while it does not answer, and the
+     * tunnel is replaced when it stays dead.
      */
     private fun checkLoop() {
         while (active) {
@@ -327,7 +330,7 @@ class ChatService : Service() {
             val before = System.currentTimeMillis()
             val result = when {
                 // Every agent request comes through this address, so a recent one already is the answer.
-                current.confirmed && heard > current.startedMs && before - heard < AddressWatch.AGENT_PROOF_MS ->
+                heard > current.startedMs && before - heard < AddressWatch.AGENT_PROOF_MS ->
                     AddressCheck.Result(AddressCheck.Outcome.ANSWERED)
                 !networkWorks() -> AddressCheck.Result(AddressCheck.Outcome.NO_NETWORK)
                 else -> AddressCheck.probe(current.address)
@@ -340,8 +343,9 @@ class ChatService : Service() {
             when (current.record(now, settled)) {
                 AddressWatch.Action.SHOW -> {
                     url = current.address
+                    addressPending = false
                     state = "Tunnel connected"
-                    recordTunnelDiagnostic(if (current.confirmed) "Public address answered; it is shown now" else "Public address shown without a check from this phone")
+                    recordTunnelDiagnostic("Public address answered after ${ChatUi.waited(now - current.startedMs)}")
                     StatusWidget.refresh(this)
                 }
                 AddressWatch.Action.HIDE -> {
@@ -357,7 +361,7 @@ class ChatService : Service() {
                     watch = null
                     tunnel?.destroyForcibly()
                 }
-                AddressWatch.Action.NONE -> if (!current.shown && !current.confirmed) state = current.waitingState(now)
+                AddressWatch.Action.NONE -> if (!current.confirmed) state = current.waitingState(now)
             }
             addressCheck = if (settled.outcome == AddressCheck.Outcome.NO_NETWORK) "No working network on the phone" else current.words(now)
         }
@@ -519,11 +523,16 @@ class ChatService : Service() {
                         }
                         val registered = candidate
                         if (edgeRegistered.get() && registered != null) {
-                            // Registered is not reachable yet: the address is shown once it answers a request of our own.
+                            // Registered is not reachable yet. The address is shown at once, marked as not live,
+                            // until it answers a request of our own.
                             if (watch?.address != registered) {
-                                watch = AddressWatch(registered, System.currentTimeMillis())
+                                val fresh = AddressWatch(registered, System.currentTimeMillis())
+                                watch = fresh
                                 addressCheck = "Not checked yet"
-                                state = "Checking the new address"
+                                addressPending = true
+                                url = registered
+                                state = fresh.waitingState(fresh.startedMs)
+                                StatusWidget.refresh(this)
                                 checkNow()
                             }
                         } else if (isNonFatalIcmpWarning(line)) {
@@ -580,6 +589,7 @@ class ChatService : Service() {
         server?.stop()
         watch = null
         addressCheck = "Not checked yet"
+        addressPending = false
         url = null
         tunnelNetwork = null
         tunnelDnsServers = ""
