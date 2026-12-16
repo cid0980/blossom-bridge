@@ -48,6 +48,11 @@ jobs:
           set +e
           gradle --no-daemon testDebugUnitTest assembleDebug > "$RUNNER_TEMP/android-build.log" 2>&1
           result=$?
+          if [ "$result" -ne 0 ] && grep -q 'MavenArtifactFetcher\|Could not resolve\|Could not GET' "$RUNNER_TEMP/android-build.log"; then
+            echo '::warning title=Retrying::Dependency download failed; running Gradle once more.'
+            gradle --no-daemon testDebugUnitTest assembleDebug > "$RUNNER_TEMP/android-build.log" 2>&1
+            result=$?
+          fi
           cat "$RUNNER_TEMP/android-build.log"
           if [ "$result" -ne 0 ]; then
             echo '### Gradle failure excerpt' >> "$GITHUB_STEP_SUMMARY"

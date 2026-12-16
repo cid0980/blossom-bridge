@@ -11,7 +11,8 @@ Read [AGENTS.md](AGENTS.md) for a concise project overview and reconnection chec
 Set `BRIDGE_URL` to the URL shown in the app and `BRIDGE_TOKEN` to the copied token. Use `Authorization: Bearer <token>` on every request. The HTTPS URL is temporary and changes on tunnel restart.
 
 - `GET /health`: pending-message count.
-- `GET /agent/status` and `POST /agent/status` with `{"state":"working","message":"Checking the project"}`: show a compact working-status strip above chat; set state to `idle` when done. This is a display status, not an autonomous worker.
+- `GET /agent/status` and `POST /agent/status` with `{"state":"working","message":"Checking the project"}`: show a compact working-status strip above chat; set state to `idle` when done. Add an optional `"tasks":[{"text":"Run tests","state":"done"}]` list (up to 12 steps; state is `pending`, `active` or `done`) and the strip shows progress such as `2/4` and expands into a checklist. Each update replaces the list. This is a display status, not an autonomous worker.
+- The header shows whether an agent is actually there: every authenticated request counts as the agent being seen, so the app can say `Agent listening`, `Agent working`, or `No agent listening · last seen 12 min ago` and tell the user that unread messages are saved.
 - `GET /chat/unread`: unacknowledged user messages.
 - `POST /chat/listen` with `{"after":0,"timeout_ms":20000}`: bounded long-poll, returns unacknowledged user messages newer than `after` (max 25 seconds).
 - `POST /chat/ack` with `{"ids":[1]}`: mark user messages acknowledged **after reading** them.

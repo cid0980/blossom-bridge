@@ -21,11 +21,14 @@ import android.util.Base64
 class SettingsActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("settings", MODE_PRIVATE) }
     private val dark get() = prefs.getBoolean("dark", false)
-    private val bg get() = if (dark) Color.rgb(28, 32, 43) else Color.rgb(250, 247, 244)
-    private val surface get() = if (dark) Color.rgb(42, 47, 62) else Color.WHITE
-    private val ink get() = if (dark) Color.rgb(243, 238, 242) else Color.rgb(55, 58, 78)
-    private val muted get() = if (dark) Color.rgb(188, 187, 204) else Color.rgb(111, 106, 122)
-    private val blue get() = if (dark) Color.rgb(148, 174, 210) else Color.rgb(95, 117, 151)
+    private val palette get() = Palette(dark)
+    private val bg get() = palette.canvas
+    private val surface get() = palette.surface
+    private val ink get() = palette.ink
+    private val muted get() = palette.muted
+    private fun card(color:Int,radius:Int) = android.graphics.drawable.GradientDrawable().apply {
+        setColor(color);cornerRadius=dp(radius).toFloat();setStroke(dp(1),palette.line)
+    }
     private lateinit var column: LinearLayout
     private fun dp(n:Int) = (resources.displayMetrics.density*n+.5f).toInt()
     private fun text(s:String,size:Float=15f,color:Int=ink,bold:Boolean=false)=TextView(this).apply {
@@ -37,8 +40,8 @@ class SettingsActivity : Activity() {
         column.addView(text(info,13f,muted))
     }
     private fun action(title:String,detail:String,run:()->Unit) {
-        val box=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL;setBackgroundColor(surface)
-            setPadding(dp(14),dp(9),dp(14),dp(9));setOnClickListener {run()} }
+        val box=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL;background=card(surface,14)
+            setPadding(dp(14),dp(10),dp(14),dp(10));setOnClickListener {run()} }
         box.addView(text(title,15f,ink,true));box.addView(text(detail,12f,muted))
         column.addView(box,LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(8) })
     }
@@ -50,8 +53,13 @@ class SettingsActivity : Activity() {
         val scroll=ScrollView(this).apply { setBackgroundColor(bg) }
         column=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL;setPadding(dp(18),dp(15),dp(18),dp(35)) }
         scroll.addView(column);setContentView(scroll)
-        column.addView(text("‹  Settings",25f,ink,true).apply { setOnClickListener {finish()} })
-        section("Appearance", "Match the character's slate blue and blossom palette.")
+        column.addView(text("‹  Settings",24f,ink,true).apply { typeface=Typeface.create(Typeface.SERIF,Typeface.BOLD);setOnClickListener {finish()} })
+        column.addView(ImageView(this).apply {
+            setImageResource(R.drawable.character_banner);scaleType=ImageView.ScaleType.CENTER_CROP
+            background=card(surface,18);clipToOutline=true
+            contentDescription="Your assistant writing notes under cherry blossoms"
+        },LinearLayout.LayoutParams(-1,dp(132)).apply { topMargin=dp(10) })
+        section("Appearance", "Warm paper tones in light mode, soft charcoal in dark mode.")
         action("Dark mode",if(dark)"On · tap to switch to light" else "Off · tap to switch to dark") {
             prefs.edit().putBoolean("dark",!dark).apply();showSettings()
         }

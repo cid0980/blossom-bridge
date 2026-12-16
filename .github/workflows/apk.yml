@@ -50,7 +50,9 @@ jobs:
           gradle-version: '8.10.2'
 
       - name: Run Android unit tests and debug build
-        run: gradle --no-daemon testDebugUnitTest assembleDebug
+        run: |
+          # Robolectric downloads its Android runtime on first use; retry once if that fetch drops.
+          gradle --no-daemon testDebugUnitTest assembleDebug || gradle --no-daemon testDebugUnitTest assembleDebug
 
       - name: Restore release signing key
         env:
@@ -116,6 +118,8 @@ jobs:
       - name: Publish direct-download APK
         env:
           GH_TOKEN: ${{ github.token }}
+          # This job has no checkout, so gh needs the repository named explicitly.
+          GH_REPO: ${{ github.repository }}
         run: |
           gh release view latest >/dev/null 2>&1 || gh release create latest --title "Blossom Bridge · Latest release" --notes "Release-signed APK. Android requires confirmation to install updates."
           gh release upload latest dist/Blossom-Bridge-arm64.apk --clobber
@@ -138,6 +142,7 @@ jobs:
       - name: Publish redacted build report as issue
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           if [ ! -f build-error/build-error.md ]; then
             printf 'APK build failed before a redacted Gradle excerpt was available. See Actions run %s for details.\n' "$GITHUB_RUN_ID" > build-error.md

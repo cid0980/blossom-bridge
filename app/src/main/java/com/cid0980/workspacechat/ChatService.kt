@@ -19,6 +19,9 @@ class ChatService : Service() {
         @Volatile var inbox: Inbox? = null
         @Volatile var agentState = "idle"
         @Volatile var agentMessage = ""
+        @Volatile var agentTasks: List<AgentTask> = emptyList()
+        /** Time of the last authenticated agent request; 0 until one arrives after the service starts. */
+        @Volatile var lastAgentSeenMs = 0L
         @Volatile var tunnelDiagnostics = "No Cloudflare diagnostics yet"
         const val PORT = 8765
         private const val AUTO_FALLBACK_AFTER = 2
