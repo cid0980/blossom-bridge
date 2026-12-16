@@ -23,6 +23,7 @@ class ChatServer(private val inbox: Inbox, token: String, private val files: Fil
     override fun serve(session: IHTTPSession): Response {
         if (session.headers["authorization"] != "Bearer $token")
             return respond(Response.Status.UNAUTHORIZED, JSONObject().put("error", "unauthorized"))
+        ChatService.lastAgentSeenMs = System.currentTimeMillis()
         return try {
             val method = session.method.name
             val path = session.uri
@@ -46,13 +47,17 @@ class ChatServer(private val inbox: Inbox, token: String, private val files: Fil
             val out = when ("$method $path") {
                 "GET /health" -> JSONObject().put("ok", true).put("pending", inbox.pending())
                 "GET /agent/status" -> JSONObject().put("state", ChatService.agentState).put("message", ChatService.agentMessage)
+                    .put("tasks", AgentTask.toJson(ChatService.agentTasks))
                 "POST /agent/status" -> {
                     val state = body.getString("state")
                     require(state in setOf("working", "idle", "paused"))
                     val message = body.optString("message", "").take(160)
+                    // Each update replaces the whole task list; a list is only shown while working.
+                    val tasks = if (state == "working") AgentTask.parse(body.optJSONArray("tasks")) else emptyList()
                     ChatService.agentState = state
                     ChatService.agentMessage = message
-                    JSONObject().put("state", state).put("message", message)
+                    ChatService.agentTasks = tasks
+                    JSONObject().put("state", state).put("message", message).put("tasks", AgentTask.toJson(tasks))
                 }
                 "GET /attachments/read" -> AttachmentStore(files.context()).read(session.parameters["id"]?.firstOrNull()?.toLongOrNull() ?: 0L)
                 "GET /files/list" -> JSONObject().put("folder",files.folderName()).put("files",files.list())
@@ -82,6 +87,7 @@ class ChatServer(private val inbox: Inbox, token: String, private val files: Fil
                             Thread.sleep(200)
                             msgs = inbox.messages(after, unreadOnly = true)
                         }
+                        ChatService.lastAgentSeenMs = System.currentTimeMillis()
                         JSONObject().put("messages", msgs).put("pending", inbox.pending())
                     } finally {
                         longPollSlots.release()

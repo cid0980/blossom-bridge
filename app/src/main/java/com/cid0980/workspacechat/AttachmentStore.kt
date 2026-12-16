@@ -76,6 +76,26 @@ class AttachmentStore(private val context: Context) {
         return JSONObject(info.readText()).put("data_base64", Base64.encodeToString(bytes.readBytes(), Base64.NO_WRAP))
     }
 
+    /** Small preview for image attachments shown in chat; null for other files or deleted attachments. */
+    fun thumbnail(id: Long, maxPx: Int): android.graphics.Bitmap? {
+        if (id <= 0 || maxPx <= 0) return null
+        val info = File(directory, "$id.json")
+        val bytes = File(directory, "$id.bin")
+        if (!info.exists() || !bytes.exists()) return null
+        val mime = runCatching { JSONObject(info.readText()).optString("mime") }.getOrDefault("")
+        if (!mime.startsWith("image/")) return null
+        return runCatching {
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(bytes.absolutePath, bounds)
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxPx) sample *= 2
+            android.graphics.BitmapFactory.decodeFile(
+                bytes.absolutePath,
+                android.graphics.BitmapFactory.Options().apply { inSampleSize = sample },
+            )
+        }.getOrNull()
+    }
+
     fun listSaved(): List<Info> = directory.listFiles()?.asSequence()
         ?.filter { it.extension == "bin" }
         ?.mapNotNull { bytesFile ->
