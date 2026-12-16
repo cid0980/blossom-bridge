@@ -2,7 +2,10 @@ package com.cid0980.workspacechat
 
 import android.app.Notification
 import android.app.NotificationManager
+import android.app.RemoteInput
 import android.content.Context
+import android.content.Intent
+import android.os.Bundle
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -71,5 +74,61 @@ class ReplyNotificationTest {
         } finally {
             prefs.edit().remove("notify_preview").commit()
         }
+    }
+
+    private fun answerFromNotification(text: String) {
+        val intent = Intent(app, NotificationReplyReceiver::class.java).setAction(ChatService.ACTION_REPLY)
+        RemoteInput.addResultsToIntent(
+            arrayOf(RemoteInput.Builder(ChatService.KEY_REPLY_TEXT).build()), intent,
+            Bundle().apply { putCharSequence(ChatService.KEY_REPLY_TEXT, text) },
+        )
+        NotificationReplyReceiver().onReceive(app, intent)
+    }
+
+    @Test
+    fun notificationOffersReplyWithTheAgentsAnswersAndMarkAsRead() {
+        ChatService.notifyReply(app, "Which look do you want?", listOf("Look A", "Look B"))
+
+        val actions = shown()!!.actions
+        assertEquals(listOf("Reply", "Mark as read"), actions.map { it.title.toString() })
+        val field = actions[0].remoteInputs.single()
+        assertEquals(ChatService.KEY_REPLY_TEXT, field.resultKey)
+        assertEquals(listOf("Look A", "Look B"), field.choices.map { it.toString() })
+        // The lock-screen version offers no way to answer.
+        assertNull(shown()!!.publicVersion.actions)
+    }
+
+    @Test
+    fun answerTypedInTheNotificationIsSavedAndJoinsTheConversation() {
+        app.getSharedPreferences("inbox", Context.MODE_PRIVATE).edit().clear().commit()
+        ChatService.inbox = Inbox(app)
+        ChatService.notifyReply(app, "Ready to publish?")
+
+        answerFromNotification("  Yes, go ahead  ")
+
+        val saved = ChatService.sharedInbox(app).messages()
+        assertEquals(1, saved.length())
+        assertEquals("user", saved.getJSONObject(0).getString("from"))
+        assertEquals("Yes, go ahead", saved.getJSONObject(0).getString("text"))
+        val lines = shown()!!.extras.getParcelableArray(Notification.EXTRA_MESSAGES)!!
+        assertEquals(2, lines.size)
+        assertEquals("Yes, go ahead", (lines[1] as Bundle).getCharSequence("text").toString())
+        // Your own line does not count as a new reply.
+        assertEquals(1, shown()!!.number)
+    }
+
+    @Test
+    fun emptyAnswerSendsNothingAndMarkAsReadClearsTheNotification() {
+        app.getSharedPreferences("inbox", Context.MODE_PRIVATE).edit().clear().commit()
+        ChatService.inbox = Inbox(app)
+        ChatService.notifyReply(app, "Ready to publish?")
+        answerFromNotification("   ")
+        assertEquals(0, ChatService.sharedInbox(app).messages().length())
+        assertNull(shown())
+
+        ChatService.notifyReply(app, "Still there?")
+        NotificationReplyReceiver().onReceive(app, Intent(app, NotificationReplyReceiver::class.java).setAction(ChatService.ACTION_MARK_READ))
+        assertNull(shown())
+        assertEquals(0, ChatService.unseenReplyCount)
     }
 }

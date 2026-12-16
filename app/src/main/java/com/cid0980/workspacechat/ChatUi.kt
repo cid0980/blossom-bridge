@@ -34,6 +34,10 @@ class Palette(dark: Boolean) {
     val codeHead = if (dark) Color.rgb(38, 29, 33) else Color.rgb(66, 53, 59)
     val codeInk = Color.rgb(246, 236, 239)
     val codeMuted = Color.rgb(201, 182, 189)
+    /** Search hits are amber with dark letters in both modes, so they read the same on every bubble. */
+    val searchHit = Color.rgb(255, 228, 150)
+    val searchCurrent = Color.rgb(255, 176, 66)
+    val searchInk = Color.rgb(58, 43, 48)
 }
 
 /** One step of the agent's optional task list. Display only; it is not proof of background work. */
@@ -145,6 +149,7 @@ object ChatUi {
     fun notificationPreview(text: String): String {
         val attachment = parseAttachment(text)
         if (attachment != null) return "Sent a file: ${attachment.name}"
+        if (text.startsWith(PICTURE_PREFIX)) return "Sent a picture: ${text.removePrefix(PICTURE_PREFIX)}"
         val tidy = text.trim().replace(Regex("[ \\t]*\\n\\s*"), "\n").replace(Regex("[ \\t]{2,}"), " ")
         return if (tidy.length <= NOTIFICATION_PREVIEW_CHARS) tidy else tidy.take(NOTIFICATION_PREVIEW_CHARS - 1).trimEnd() + "…"
     }
@@ -192,6 +197,100 @@ object ChatUi {
 
     /** Long replies start folded so one answer never buries the rest of the chat. */
     fun shouldFold(text: String): Boolean = text.length > FOLD_CHARS || text.count { it == '\n' } >= FOLD_LINES
+
+    const val QUOTE_CHARS = 120
+
+    /** The short copy of a message shown above a reply to it. */
+    fun quoteExcerpt(text: String, picture: Boolean = false): String {
+        val attachment = parseAttachment(text)
+        if (attachment != null) return "File: ${attachment.name}"
+        val line = RichText.plain(text).replace(Regex("\\s+"), " ").trim()
+        val shown = if (picture && line.startsWith(PICTURE_PREFIX)) "Picture" else line
+        return if (shown.length <= QUOTE_CHARS) shown else shown.take(QUOTE_CHARS - 1).trimEnd() + "…"
+    }
+
+    const val PICTURE_PREFIX = "Picture: "
+
+    /** Text stored for a picture the agent sent without a caption. The chat shows the picture instead of it. */
+    fun pictureText(name: String, caption: String): String = caption.trim().ifEmpty { PICTURE_PREFIX + name }
+
+    /** Picture type read from the first bytes of the data, never from a file name; null when it is not a picture we show. */
+    fun imageMime(data: ByteArray): String? {
+        fun at(index: Int) = if (index < data.size) data[index].toInt() and 0xFF else -1
+        fun ascii(offset: Int, word: String) = word.indices.all { at(offset + it) == word[it].code }
+        return when {
+            at(0) == 0xFF && at(1) == 0xD8 && at(2) == 0xFF -> "image/jpeg"
+            at(0) == 0x89 && ascii(1, "PNG") && at(4) == 0x0D && at(5) == 0x0A && at(6) == 0x1A && at(7) == 0x0A -> "image/png"
+            ascii(0, "GIF87a") || ascii(0, "GIF89a") -> "image/gif"
+            ascii(0, "RIFF") && ascii(8, "WEBP") -> "image/webp"
+            else -> null
+        }
+    }
+
+    /** Where [query] occurs in [text], ignoring case; matches never overlap. */
+    fun matches(text: String, query: String): List<IntRange> {
+        if (query.isEmpty()) return emptyList()
+        val found = ArrayList<IntRange>()
+        var from = 0
+        while (true) {
+            val at = text.indexOf(query, from, ignoreCase = true)
+            if (at < 0) return found
+            found += at until at + query.length
+            from = at + query.length
+        }
+    }
+
+    fun searchCount(current: Int, total: Int): String = if (total == 0) "No matches" else "${current + 1} of $total"
+
+    /**
+     * A new tunnel gets a new address. The agent can only know the address it last reached us on, so when
+     * the current one differs the chat offers to copy the new connection, unless that was already dismissed.
+     */
+    fun addressChanged(currentUrl: String?, agentUrl: String?, dismissedUrl: String?): Boolean =
+        currentUrl != null && agentUrl != null && currentUrl != agentUrl && currentUrl != dismissedUrl
+
+    enum class Notice { NONE, ADDRESS, OFFLINE, AWAY }
+
+    /** A tunnel that drops for a moment reconnects by itself; the offline card waits this long before it speaks up. */
+    const val OFFLINE_CARD_AFTER_MS = 10_000L
+
+    /** The one card above the typing box, shown only when something needs you. */
+    fun notice(addressChanged: Boolean, online: Boolean, offlineForMs: Long, present: Boolean, unread: Int): Notice = when {
+        addressChanged -> Notice.ADDRESS
+        !online -> if (offlineForMs >= OFFLINE_CARD_AFTER_MS) Notice.OFFLINE else Notice.NONE
+        // Messages are waiting for an agent that is not there.
+        !present && unread > 0 -> Notice.AWAY
+        else -> Notice.NONE
+    }
+
+    enum class Pose { CALM, WORKING, DONE, WAITING, ASLEEP }
+
+    /** What the home screen widget shows. [progress] is 0..100, or -1 when there is no step list. */
+    data class WidgetSummary(val title: String, val detail: String, val progress: Int, val pose: Pose)
+
+    fun widgetSummary(
+        online: Boolean, presence: Presence, tasks: List<AgentTask>, message: String, unread: Int, newReplies: Int,
+    ): WidgetSummary {
+        val replies = when (newReplies) { 0 -> ""; 1 -> "1 new reply"; else -> "$newReplies new replies" }
+        fun detail(vararg parts: String) = parts.filter { it.isNotEmpty() }.joinToString(" · ")
+        if (!online) return WidgetSummary("Bridge offline", detail(replies, "Open the app to reconnect"), -1, Pose.ASLEEP)
+        return when (presence) {
+            Presence.WORKING -> {
+                val headline = taskHeadline(tasks, message)
+                val done = tasks.count { it.state == "done" }
+                val steps = if (tasks.isEmpty()) "Agent working" else "$done of ${tasks.size} steps"
+                WidgetSummary(
+                    headline.title, detail(steps, replies), if (tasks.isEmpty()) -1 else done * 100 / tasks.size,
+                    if (headline.label == "DONE") Pose.DONE else Pose.WORKING,
+                )
+            }
+            Presence.LISTENING -> WidgetSummary("Agent listening", detail(replies).ifEmpty { "Ready for your message" }, -1, Pose.CALM)
+            else -> {
+                val waiting = when (unread) { 0 -> "Say resume in Arena"; 1 -> "1 message waiting"; else -> "$unread messages waiting" }
+                WidgetSummary("No agent listening", detail(replies, waiting), -1, if (unread > 0) Pose.WAITING else Pose.CALM)
+            }
+        }
+    }
 
     /**
      * True while the agent has read your newest message and has not answered yet. It is an inference from

@@ -18,12 +18,33 @@ class Inbox(context: Context) {
         prefs.edit().putLong("next", next).putString("rows", JSONArray(rows).toString()).commit()
         revision++
     }
-    @Synchronized fun add(from: String, text: String, urgent: Boolean = false): JSONObject {
+    /**
+     * [choices] are quick answers an agent offers under its message. [replyTo] quotes an earlier message;
+     * a short copy of it is stored with the new one, so the quote survives when old messages are trimmed.
+     * [image] names a picture saved in the attachment store.
+     */
+    @Synchronized fun add(
+        from: String, text: String, urgent: Boolean = false,
+        choices: List<String> = emptyList(), replyTo: Long = 0L, image: JSONObject? = null,
+    ): JSONObject {
         require(from in listOf("user", "agent") && text.trim().length in 1..2000)
+        require(choices.isEmpty() || from == "agent") { "Only an agent can offer choices" }
+        require(choices.size <= MAX_CHOICES && choices.all { it.isNotBlank() && it.length <= MAX_CHOICE_CHARS && it.none(Char::isISOControl) }) {
+            "Choices: at most $MAX_CHOICES, each 1 to $MAX_CHOICE_CHARS characters on one line"
+        }
+        val quoted = if (replyTo == 0L) null else
+            rows.firstOrNull { it.getLong("id") == replyTo } ?: throw IllegalArgumentException("Unknown reply_to message ID")
         require(rows.size < 500 || rows.any { it.optBoolean("acknowledged", false) }) { "Inbox full" }
         if (rows.size >= 500) rows.removeAt(rows.indexOfFirst { it.optBoolean("acknowledged", false) })
         val row = JSONObject().put("id", next++).put("from", from).put("text", text.trim())
             .put("urgent", urgent).put("time_ms", System.currentTimeMillis()).put("acknowledged", false)
+        if (choices.isNotEmpty()) row.put("choices", JSONArray(choices))
+        if (quoted != null) row.put(
+            "reply_to",
+            JSONObject().put("id", replyTo).put("from", quoted.getString("from"))
+                .put("text", ChatUi.quoteExcerpt(quoted.getString("text"), quoted.has("image"))),
+        )
+        if (image != null) row.put("image", JSONObject(image.toString()))
         rows.add(row); save(); return JSONObject(row.toString())
     }
     @Synchronized fun messages(after: Long = 0, unreadOnly: Boolean = false): JSONArray {
@@ -40,4 +61,9 @@ class Inbox(context: Context) {
         save(); return found.size
     }
     @Synchronized fun pending() = rows.count { it.getString("from") == "user" && !it.optBoolean("acknowledged") }
+
+    companion object {
+        const val MAX_CHOICES = 4
+        const val MAX_CHOICE_CHARS = 40
+    }
 }

@@ -1,9 +1,12 @@
 package com.cid0980.workspacechat
 
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Paint
 import android.os.Looper
 import android.text.Spanned
 import android.text.style.StyleSpan
+import android.util.Base64
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
@@ -23,6 +26,9 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
+import org.robolectric.shadows.ShadowPopupMenu
 
 @RunWith(RobolectricTestRunner::class)
 class MainActivityTest {
@@ -164,5 +170,181 @@ class MainActivityTest {
         shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(1))
         assertNull(find(root) { it.contentDescription == waiting })
         assertFalse(texts(root).any { it.startsWith("Read ·") })
+    }
+
+    private fun marks(root: View, value: String): Int {
+        val styled = text(root, value)!!.text as? Spanned ?: return 0
+        return styled.getSpans(0, styled.length, SearchSpan::class.java).size
+    }
+
+    private fun openSearch(root: View): EditText {
+        find(root) { it.contentDescription == "Menu" }!!.performClick()
+        val menu = ShadowPopupMenu.getLatestPopupMenu()
+        shadowOf(menu).onMenuItemClickListener.onMenuItemClick(menu.menu.findItem(3))
+        return find(root) { it is EditText && it.hint == "Search the chat" } as EditText
+    }
+
+    @Test
+    fun answerButtonsSendTheChoiceAsAReplyToTheQuestion() {
+        inbox.add("agent", "Light or dark?", choices = listOf("Light", "Dark"))
+        val question = inbox.add("agent", "Which look do you want?", choices = listOf("Look A", "Look B")).getLong("id")
+
+        val root = open()
+        // Only the newest question can still be answered with a button.
+        assertNull(find(root) { it.contentDescription == "Answer: Dark" })
+        find(root) { it.contentDescription == "Answer: Look B" }!!.performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        val sent = inbox.messages().getJSONObject(2)
+        assertEquals("user", sent.getString("from"))
+        assertEquals("Look B", sent.getString("text"))
+        assertEquals(question, sent.getJSONObject("reply_to").getLong("id"))
+        assertNull(find(root) { it.contentDescription == "Answer: Look A" })
+        assertNotNull(find(root) { it.contentDescription == "In reply to your agent: Which look do you want?" })
+    }
+
+    @Test
+    fun answerButtonsGoAwayOnceYouWriteYourOwnAnswer() {
+        inbox.add("agent", "Ship it now?", choices = listOf("Yes", "No"))
+        inbox.add("user", "Give me ten minutes")
+
+        assertNull(find(open()) { it.contentDescription == "Answer: Yes" })
+    }
+
+    @Test
+    fun swipingAMessageQuotesItInTheNextMessage() {
+        val first = inbox.add("agent", "The build **passed**.").getLong("id")
+        inbox.add("agent", "The APK is published.")
+
+        val root = open()
+        (find(root) { it is SwipeRow } as SwipeRow).onSwipe!!.invoke()
+
+        assertNotNull(text(root, "Replying to your agent"))
+        assertNotNull(text(root, "The build passed."))
+        val input = find(root) { it is EditText } as EditText
+        assertTrue(input.isFocused)
+        input.setText("Great, thank you")
+        find(root) { it.contentDescription == "Send message" }!!.performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        val sent = inbox.messages().getJSONObject(2)
+        assertEquals(first, sent.getJSONObject("reply_to").getLong("id"))
+        assertNull(text(root, "Replying to your agent"))
+        assertNotNull(find(root) { it.contentDescription == "In reply to your agent: The build passed." })
+
+        // The next message is a plain one again, and a started reply can be cancelled.
+        (find(root) { it is SwipeRow } as SwipeRow).onSwipe!!.invoke()
+        find(root) { it.contentDescription == "Cancel the reply" }!!.performClick()
+        assertNull(text(root, "Replying to your agent"))
+        input.setText("One more thing")
+        find(root) { it.contentDescription == "Send message" }!!.performClick()
+        assertFalse(inbox.messages().getJSONObject(3).has("reply_to"))
+    }
+
+    @Test
+    fun searchMarksMatchesAndStepsFromTheNewestToOlderOnes() {
+        inbox.add("agent", "The build passed.")
+        inbox.add("user", "Publish it")
+        inbox.add("agent", "Rebuild queued after your change.")
+
+        val root = open()
+        val search = openSearch(root)
+        search.setText("BUILD")
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertNotNull(text(root, "2 of 2"))
+        assertEquals(1, marks(root, "The build passed."))
+        assertEquals(1, marks(root, "Rebuild queued after your change."))
+        assertEquals(0, marks(root, "Publish it"))
+        find(root) { it.contentDescription == "Older match" }!!.performClick()
+        assertNotNull(text(root, "1 of 2"))
+        find(root) { it.contentDescription == "Older match" }!!.performClick()
+        assertNotNull(text(root, "2 of 2"))
+
+        search.setText("deploy")
+        assertNotNull(text(root, "No matches"))
+        assertEquals(0, marks(root, "The build passed."))
+
+        search.setText("build")
+        find(root) { it.contentDescription == "Close search" }!!.performClick()
+        assertEquals(0, marks(root, "The build passed."))
+        assertNull(find(root) { it is EditText && it.hint == "Search the chat" })
+        assertTrue((find(root) { it is EditText } as EditText).isFocused)
+    }
+
+    @Test
+    fun searchOpensAFoldedReplyThatHoldsTheMatch() {
+        inbox.add("agent", (1..40).joinToString("\n") { if (it == 37) "The needle is here" else "Line $it of a long build log" })
+
+        val root = open()
+        assertNotNull(text(root, "Show more"))
+        openSearch(root).setText("needle")
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertNotNull(text(root, "1 of 1"))
+        assertNotNull(text(root, "Show less"))
+    }
+
+    @Test
+    fun newAddressCardCopiesTheConnectionAndCanBeHidden() {
+        val app = RuntimeEnvironment.getApplication()
+        app.getSharedPreferences("settings", 0).edit()
+            .putString("agent_url", "https://old.trycloudflare.com").putString("token", "test-token").commit()
+
+        val root = open()
+        assertNotNull(text(root, "The bridge has a new address"))
+        text(root, "Copy new connection")!!.performClick()
+
+        val clipboard = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val copied = clipboard.primaryClip!!
+        assertTrue(copied.getItemAt(0).text.toString().endsWith("URL: https://example.trycloudflare.com\nToken: test-token"))
+        assertTrue(copied.description.extras.getBoolean("android.content.extra.IS_SENSITIVE"))
+
+        find(root) { it.contentDescription == "Hide this card" }!!.performClick()
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
+        assertNull(text(root, "The bridge has a new address"))
+    }
+
+    @Test
+    fun waitingMessagesWithNoAgentShowTheAwayCard() {
+        ChatService.lastAgentSeenMs = 0L
+        inbox.add("user", "Anyone there?")
+
+        val root = open()
+
+        assertNotNull(text(root, "No agent is listening right now"))
+        assertNull(text(root, "The bridge has a new address"))
+    }
+
+    @Test
+    fun finishedStepListShowsTheDonePose() {
+        ChatService.agentState = "working"
+        ChatService.agentTasks = listOf(AgentTask("Build", "done"), AgentTask("Publish", "done"))
+
+        val root = open()
+
+        assertNotNull(find(root) { it.contentDescription == "All steps finished" })
+        assertNotNull(text(root, "DONE"))
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun pictureFromTheAgentShowsInTheChatAndOpensFullScreen() {
+        val app = RuntimeEnvironment.getApplication()
+        val data = Base64.decode(ChatServerTest.TINY_PNG, Base64.DEFAULT)
+        val id = AttachmentStore(app).saveBytes("chart.png", "image/png", data).getLong("id")
+        inbox.add("agent", ChatUi.pictureText("chart.png", ""), image = JSONObject().put("id", id).put("name", "chart.png").put("size", data.size))
+        inbox.add("agent", "Build times this week", image = JSONObject().put("id", id).put("name", "chart.png").put("size", data.size))
+
+        val root = open()
+
+        // The picture stands in for the file announcement; a caption is shown under it.
+        assertTrue(texts(root).none { it.startsWith(ChatUi.PICTURE_PREFIX) })
+        assertNotNull(text(root, "Build times this week"))
+        find(root) { it.contentDescription == "Picture chart.png. Tap to view it full screen" }!!.performClick()
+        val viewer = ShadowDialog.getLatestDialog()
+        assertTrue(viewer.isShowing)
+        find(viewer.window!!.decorView) { it.contentDescription == "Close the picture" }!!.performClick()
+        assertFalse(viewer.isShowing)
     }
 }

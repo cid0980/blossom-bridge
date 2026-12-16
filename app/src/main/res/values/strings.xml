@@ -1,0 +1,5 @@
+<resources>
+    <string name="widget_name">Agent status</string>
+    <string name="widget_description">What your agent is doing now, its progress and new replies.</string>
+    <string name="widget_portrait">Your assistant</string>
+</resources>

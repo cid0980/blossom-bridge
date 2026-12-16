@@ -10,5 +10,12 @@
         <activity android:name=".SettingsActivity" android:exported="false"/>
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.fileprovider" android:exported="false" android:grantUriPermissions="true"><meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths"/></provider>
         <service android:name=".ChatService" android:exported="false" android:foregroundServiceType="dataSync"/>
+        <!-- Reply and Mark as read on the reply notification. Not exported: only this app's own notification reaches it. -->
+        <receiver android:name=".NotificationReplyReceiver" android:exported="false"/>
+        <!-- Home screen widget. Not exported: the system updates it through AppWidgetManager. -->
+        <receiver android:name=".StatusWidget" android:exported="false" android:label="@string/widget_name">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_info"/>
+        </receiver>
     </application>
 </manifest>

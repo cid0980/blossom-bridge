@@ -15,7 +15,14 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.os.SystemClock
+import android.text.style.BackgroundColorSpan
+import android.view.GestureDetector
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -24,7 +31,7 @@ import android.widget.ScrollView
 // Small drawn pieces of the chat screen. Every icon is a shape, so nothing depends on a font glyph.
 
 internal class IconDrawable(private val kind: Kind, color: Int, private val stroke: Float) : Drawable() {
-    enum class Kind { SEND, PLUS, CLOSE, MENU, UP, DOWN, SEARCH }
+    enum class Kind { SEND, PLUS, CLOSE, MENU, UP, DOWN, SEARCH, REPLY }
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND; strokeWidth = stroke; this.color = color
@@ -51,6 +58,15 @@ internal class IconDrawable(private val kind: Kind, color: Int, private val stro
             Kind.SEARCH -> {
                 canvas.drawCircle(x - u * .2f, y - u * .2f, u * .75f, paint)
                 lines(canvas, x + u * .38f, y + u * .38f, x + u, y + u)
+            }
+            Kind.REPLY -> {
+                // An arrow that turns back toward the message it answers.
+                canvas.drawPath(Path().apply {
+                    moveTo(x + u, y + u * .8f)
+                    quadTo(x + u, y - u * .15f, x - u * .1f, y - u * .15f)
+                    lineTo(x - u, y - u * .15f)
+                }, paint)
+                lines(canvas, x - u * .35f, y - u * .8f, x - u, y - u * .15f, x - u * .35f, y + u * .5f)
             }
             Kind.MENU -> {
                 paint.style = Paint.Style.FILL
@@ -213,5 +229,196 @@ internal class FocusCropImage(context: Context, private val focusX: Float, priva
             setScale(scale, scale)
             postTranslate((width - w * scale) * focusX, (height - h * scale) * focusY)
         }
+    }
+}
+
+/** Lays children out left to right and wraps to a new line when the row is full. Used for answer buttons. */
+internal class FlowLayout(context: Context, private val gapPx: Int) : ViewGroup(context) {
+    override fun onMeasure(widthSpec: Int, heightSpec: Int) {
+        val limit = if (MeasureSpec.getMode(widthSpec) == MeasureSpec.UNSPECIFIED) Int.MAX_VALUE else MeasureSpec.getSize(widthSpec)
+        val room = limit - paddingLeft - paddingRight
+        var x = 0; var y = 0; var lineHeight = 0; var widest = 0
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            if (child.visibility == GONE) continue
+            child.measure(MeasureSpec.makeMeasureSpec(room, MeasureSpec.AT_MOST), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+            if (x > 0 && x + child.measuredWidth > room) { x = 0; y += lineHeight + gapPx; lineHeight = 0 }
+            x += child.measuredWidth + gapPx
+            lineHeight = maxOf(lineHeight, child.measuredHeight)
+            widest = maxOf(widest, x - gapPx)
+        }
+        setMeasuredDimension(
+            resolveSize(widest + paddingLeft + paddingRight, widthSpec),
+            resolveSize(y + lineHeight + paddingTop + paddingBottom, heightSpec),
+        )
+    }
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        val room = right - left - paddingLeft - paddingRight
+        var x = 0; var y = 0; var lineHeight = 0
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            if (child.visibility == GONE) continue
+            if (x > 0 && x + child.measuredWidth > room) { x = 0; y += lineHeight + gapPx; lineHeight = 0 }
+            child.layout(paddingLeft + x, paddingTop + y, paddingLeft + x + child.measuredWidth, paddingTop + y + child.measuredHeight)
+            x += child.measuredWidth + gapPx
+            lineHeight = maxOf(lineHeight, child.measuredHeight)
+        }
+    }
+}
+
+/**
+ * A message line that can be dragged to the right to answer that message. Only a clearly sideways drag
+ * is taken over, so scrolling the chat, tapping links and scrolling a code box keep working.
+ */
+internal class SwipeRow(context: Context, color: Int, strokePx: Float) : LinearLayout(context) {
+    var onSwipe: (() -> Unit)? = null
+    private val slop = ViewConfiguration.get(context).scaledTouchSlop
+    private val density = resources.displayMetrics.density
+    private val limit = 72 * density
+    private val trigger = 46 * density
+    private val arrow = IconDrawable(IconDrawable.Kind.REPLY, color, strokePx)
+    private var downX = 0f; private var downY = 0f
+    private var dragging = false
+    private var armed = false
+    private var shift = 0f
+
+    init { orientation = HORIZONTAL; setWillNotDraw(false) }
+
+    private fun moveTo(value: Float) {
+        shift = value
+        for (i in 0 until childCount) getChildAt(i).translationX = value
+        invalidate()
+    }
+
+    private fun startsDrag(event: MotionEvent): Boolean {
+        val dx = event.x - downX; val dy = event.y - downY
+        if (onSwipe == null || dragging || dx <= slop * 1.5f || dx <= 2 * kotlin.math.abs(dy)) return false
+        dragging = true
+        parent?.requestDisallowInterceptTouchEvent(true)
+        return true
+    }
+
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> { downX = event.x; downY = event.y; dragging = false; armed = false }
+            MotionEvent.ACTION_MOVE -> startsDrag(event)
+        }
+        return dragging
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!dragging) {
+            // A touch that no child wanted (the empty part of the line) can still start a swipe.
+            return when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> onSwipe != null
+                MotionEvent.ACTION_MOVE -> { startsDrag(event); true }
+                else -> true
+            }
+        }
+        when (event.actionMasked) {
+            MotionEvent.ACTION_MOVE -> {
+                moveTo(((event.x - downX - slop) * .7f).coerceIn(0f, limit))
+                val ready = shift >= trigger
+                if (ready && !armed) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                armed = ready
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val fire = armed && event.actionMasked == MotionEvent.ACTION_UP
+                dragging = false; armed = false
+                parent?.requestDisallowInterceptTouchEvent(false)
+                android.animation.ValueAnimator.ofFloat(shift, 0f).apply {
+                    duration = 160
+                    addUpdateListener { moveTo(it.animatedValue as Float) }
+                    start()
+                }
+                if (fire) onSwipe?.invoke()
+            }
+        }
+        return true
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        super.dispatchDraw(canvas)
+        if (shift <= 0f) return
+        // The arrow appears in the gap the bubble leaves behind and is fully drawn once letting go will answer.
+        val size = (26 * density).toInt()
+        val centre = (shift / 2).toInt().coerceAtLeast(size / 2)
+        arrow.alpha = (255 * (shift / trigger).coerceAtMost(1f)).toInt()
+        arrow.setBounds(centre - size / 2, height / 2 - size / 2, centre + size / 2, height / 2 + size / 2)
+        arrow.draw(canvas)
+    }
+}
+
+/** Marks a search hit inside a message, so old marks can be found and removed again. */
+internal class SearchSpan(color: Int, private val ink: Int) : BackgroundColorSpan(color) {
+    override fun updateDrawState(paint: android.text.TextPaint) { super.updateDrawState(paint); paint.color = ink }
+}
+
+/** A picture that can be pinched to zoom, dragged while zoomed, and double-tapped to zoom in or back out. */
+internal class ZoomImage(context: Context) : ImageView(context) {
+    private var zoom = 1f
+    private var panX = 0f; private var panY = 0f
+    var onTap: (() -> Unit)? = null
+
+    private val pinch = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScale(detector: ScaleGestureDetector): Boolean {
+            zoomAround(detector.focusX, detector.focusY, (zoom * detector.scaleFactor).coerceIn(1f, MAX_ZOOM))
+            return true
+        }
+    })
+    private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onDown(event: MotionEvent) = true
+        override fun onScroll(first: MotionEvent?, event: MotionEvent, dx: Float, dy: Float): Boolean {
+            if (zoom <= 1f) return false
+            panX -= dx; panY -= dy; place()
+            return true
+        }
+        override fun onDoubleTap(event: MotionEvent): Boolean {
+            zoomAround(event.x, event.y, if (zoom > 1f) 1f else DOUBLE_TAP_ZOOM)
+            return true
+        }
+        override fun onSingleTapConfirmed(event: MotionEvent): Boolean { onTap?.invoke(); return true }
+    })
+
+    init { scaleType = ScaleType.MATRIX }
+
+    /** Changes the zoom while the point under the fingers stays where it is. */
+    private fun zoomAround(x: Float, y: Float, target: Float) {
+        val factor = target / zoom
+        val fromCentreX = x - width / 2f; val fromCentreY = y - height / 2f
+        panX = fromCentreX * (1 - factor) + panX * factor
+        panY = fromCentreY * (1 - factor) + panY * factor
+        zoom = target
+        place()
+    }
+
+    private fun place() {
+        val picture = drawable ?: return
+        val w = picture.intrinsicWidth.toFloat(); val h = picture.intrinsicHeight.toFloat()
+        if (w <= 0f || h <= 0f || width == 0 || height == 0) return
+        val scale = minOf(width / w, height / h) * zoom
+        // The picture can be dragged only as far as its edges; a side that fits the screen stays centred.
+        val maxX = maxOf(0f, (w * scale - width) / 2); val maxY = maxOf(0f, (h * scale - height) / 2)
+        panX = panX.coerceIn(-maxX, maxX); panY = panY.coerceIn(-maxY, maxY)
+        imageMatrix = Matrix().apply {
+            setScale(scale, scale)
+            postTranslate((width - w * scale) / 2 + panX, (height - h * scale) / 2 + panY)
+        }
+    }
+
+    override fun setImageBitmap(bitmap: Bitmap?) { super.setImageBitmap(bitmap); zoom = 1f; panX = 0f; panY = 0f; place() }
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        place()
+    }
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        pinch.onTouchEvent(event)
+        if (!pinch.isInProgress) gestures.onTouchEvent(event)
+        return true
+    }
+
+    private companion object {
+        const val MAX_ZOOM = 5f
+        const val DOUBLE_TAP_ZOOM = 2.5f
     }
 }

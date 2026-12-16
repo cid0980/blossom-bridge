@@ -22,8 +22,10 @@ class ChatServer(private val inbox: Inbox, token: String, private val files: Fil
     }
     override fun serve(session: IHTTPSession): Response {
         if (session.headers["authorization"] != "Bearer $token")
-            return respond(Response.Status.UNAUTHORIZED, JSONObject().put("error", "unauthorized"))
+            // The request body was not read, so the connection cannot be reused for another request.
+            return respond(Response.Status.UNAUTHORIZED, JSONObject().put("error", "unauthorized")).apply { closeConnection(true) }
         ChatService.lastAgentSeenMs = System.currentTimeMillis()
+        ChatService.agentReached(files.context())
         return try {
             val method = session.method.name
             val path = session.uri
@@ -57,6 +59,7 @@ class ChatServer(private val inbox: Inbox, token: String, private val files: Fil
                     ChatService.agentState = state
                     ChatService.agentMessage = message
                     ChatService.agentTasks = tasks
+                    StatusWidget.refresh(files.context())
                     JSONObject().put("state", state).put("message", message).put("tasks", AgentTask.toJson(tasks))
                 }
                 "GET /attachments/read" -> AttachmentStore(files.context()).read(session.parameters["id"]?.firstOrNull()?.toLongOrNull() ?: 0L)
@@ -70,7 +73,31 @@ class ChatServer(private val inbox: Inbox, token: String, private val files: Fil
                     JSONObject().put("acknowledged", inbox.ack((0 until a.length()).map { a.getLong(it) }.toSet()))
                 }
                 "POST /chat/reply" -> {
-                    val message = inbox.add("agent", body.getString("text"))
+                    val offered = body.optJSONArray("choices")
+                    val choices = if (offered == null) emptyList() else (0 until offered.length()).map { offered.getString(it).trim() }
+                    val message = inbox.add("agent", body.getString("text"), choices = choices, replyTo = body.optLong("reply_to", 0L))
+                    ChatService.notifyReply(files.context(), message.getString("text"), choices)
+                    JSONObject().put("message", message)
+                }
+                "POST /chat/image" -> {
+                    val name = body.getString("name").filterNot(Char::isISOControl).trim()
+                    require(name.length in 1..120) { "Picture name must be 1 to 120 characters" }
+                    val data = android.util.Base64.decode(body.getString("data_base64"), android.util.Base64.DEFAULT)
+                    require(data.size <= 8_000_000) { "Picture exceeds 8 MB" }
+                    // The type comes from the bytes themselves; anything that is not a picture is refused.
+                    val mime = ChatUi.imageMime(data) ?: throw IllegalArgumentException("Not a JPEG, PNG, GIF or WebP picture")
+                    val store = AttachmentStore(files.context())
+                    val saved = store.saveBytes(name, mime, data)
+                    val id = saved.getLong("id")
+                    val message = try {
+                        inbox.add(
+                            "agent", ChatUi.pictureText(name, body.optString("caption", "")),
+                            image = JSONObject().put("id", id).put("name", name).put("size", data.size),
+                        )
+                    } catch (e: Exception) {
+                        store.delete(id)
+                        throw e
+                    }
                     ChatService.notifyReply(files.context(), message.getString("text"))
                     JSONObject().put("message", message)
                 }
@@ -97,7 +124,10 @@ class ChatServer(private val inbox: Inbox, token: String, private val files: Fil
             }
             respond(Response.Status.OK, out.put("ok", true))
         } catch (e: Exception) {
-            respond(Response.Status.BAD_REQUEST, JSONObject().put("error", "invalid request"))
+            val error = JSONObject().put("error", "invalid request")
+            // Our own checks explain themselves, so an agent can correct the request instead of guessing.
+            if (e is IllegalArgumentException || e is IllegalStateException) e.message?.let { error.put("detail", it.take(160)) }
+            respond(Response.Status.BAD_REQUEST, error).apply { closeConnection(true) }
         }
     }
 }

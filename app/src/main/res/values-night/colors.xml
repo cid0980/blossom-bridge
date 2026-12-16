@@ -1,0 +1,8 @@
+<resources>
+    <color name="widget_surface">#FF2E2428</color>
+    <color name="widget_line">#FF48373D</color>
+    <color name="widget_ink">#FFF8EDF0</color>
+    <color name="widget_muted">#FFC2A9B1</color>
+    <color name="widget_accent">#FFF09BB0</color>
+    <color name="widget_track">#FF3C2C32</color>
+</resources>

@@ -29,51 +29,107 @@ class ChatService : Service() {
         private const val RETRY_DELAY_MS = 4_000L
         private const val MAX_DIAGNOSTIC_LINES = 12
         const val REPLY_NOTIFICATION = 2
+        const val ACTION_REPLY = "com.cid0980.workspacechat.NOTIFICATION_REPLY"
+        const val ACTION_MARK_READ = "com.cid0980.workspacechat.NOTIFICATION_MARK_READ"
+        const val KEY_REPLY_TEXT = "reply_text"
         private const val MAX_NOTIFIED_REPLIES = 6
-        /** Replies that arrived while the chat was not on screen, oldest first. */
-        private val unseenReplies = ArrayList<Pair<String, Long>>()
+
+        private class Line(val text: String, val timeMs: Long, val mine: Boolean)
+        /** What the reply notification shows: replies that arrived while the chat was off screen, and answers typed into it. */
+        private val unseenReplies = ArrayList<Line>()
+        /** Replies that arrived since the chat was last on screen. The home screen widget shows this number. */
+        @Volatile var unseenReplyCount = 0; private set
         @Volatile var chatVisible = false
+
+        /** One inbox for the whole process: the service, the chat screen and the notification reply all write to it. */
+        fun sharedInbox(context: Context): Inbox = inbox ?: synchronized(this) {
+            inbox ?: Inbox(context.applicationContext).also { inbox = it }
+        }
+
+        /** The address the agent last reached this phone on. A different current address means Arena needs the new one. */
+        fun agentUrl(context: Context): String? =
+            context.getSharedPreferences("settings", Context.MODE_PRIVATE).getString("agent_url", null)
+
+        /** Every authenticated request arrives through the current tunnel, so its address is the one the agent knows. */
+        fun agentReached(context: Context) {
+            val current = url ?: return
+            val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+            if (prefs.getString("agent_url", null) != current) prefs.edit().putString("agent_url", current).apply()
+        }
 
         /** Called when the chat comes on screen: the replies have been seen, so the notification goes away. */
         fun chatOpened(context: Context) {
-            synchronized(unseenReplies) { unseenReplies.clear() }
+            synchronized(unseenReplies) { unseenReplies.clear(); unseenReplyCount = 0 }
             (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(REPLY_NOTIFICATION)
+            StatusWidget.refresh(context)
         }
 
-        fun notifyReply(context: Context, text: String) {
+        fun notifyReply(context: Context, text: String, choices: List<String> = emptyList()) {
             if (chatVisible) return
+            synchronized(unseenReplies) {
+                unseenReplyCount++
+                unseenReplies += Line(text, System.currentTimeMillis(), false)
+                while (unseenReplies.size > MAX_NOTIFIED_REPLIES) unseenReplies.removeAt(0)
+            }
+            showReplies(context, choices, quiet = false)
+            StatusWidget.refresh(context)
+        }
+
+        /** An answer typed into the notification is added to it, so the conversation there stays whole. */
+        fun repliedFromNotification(context: Context, text: String) {
+            val previews = context.getSharedPreferences("settings", Context.MODE_PRIVATE).getBoolean("notify_preview", true)
+            if (!previews) { chatOpened(context); return }
+            synchronized(unseenReplies) {
+                unseenReplies += Line(text, System.currentTimeMillis(), true)
+                while (unseenReplies.size > MAX_NOTIFIED_REPLIES) unseenReplies.removeAt(0)
+            }
+            showReplies(context, emptyList(), quiet = true)
+        }
+
+        private fun showReplies(context: Context, choices: List<String>, quiet: Boolean) {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.createNotificationChannel(NotificationChannel("replies", "New chat replies", NotificationManager.IMPORTANCE_DEFAULT))
             val open = PendingIntent.getActivity(context, 2, Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-            val generic = Notification.Builder(context, "replies")
+            // Both actions go to a receiver that is not exported. The reply intent must be mutable so Android can add the typed text.
+            fun broadcast(action: String, request: Int, flags: Int) = PendingIntent.getBroadcast(
+                context, request, Intent(context, NotificationReplyReceiver::class.java).setAction(action),
+                flags or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            val field = RemoteInput.Builder(KEY_REPLY_TEXT).setLabel("Reply to your agent")
+                .setChoices(choices.takeIf { it.isNotEmpty() }?.toTypedArray<CharSequence>()).build()
+            val reply = Notification.Action.Builder(null, "Reply", broadcast(ACTION_REPLY, 3, PendingIntent.FLAG_MUTABLE))
+                .addRemoteInput(field).setAllowGeneratedReplies(false)
+                .setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY)
+            val markRead = Notification.Action.Builder(null, "Mark as read", broadcast(ACTION_MARK_READ, 4, PendingIntent.FLAG_IMMUTABLE))
+                .setSemanticAction(Notification.Action.SEMANTIC_ACTION_MARK_AS_READ)
+            // A locked phone must be unlocked before it can send a message to the agent.
+            if (Build.VERSION.SDK_INT >= 31) { reply.setAuthenticationRequired(true); markRead.setAuthenticationRequired(true) }
+            fun base() = Notification.Builder(context, "replies")
                 .setSmallIcon(R.drawable.ic_notification)
-                .setContentTitle("Blossom Bridge")
-                .setContentText("New message from your workspace agent")
                 .setCategory(Notification.CATEGORY_MESSAGE)
                 .setAutoCancel(true)
                 .setContentIntent(open)
+            val generic = base().setContentTitle("Blossom Bridge").setContentText("New message from your workspace agent")
             val previews = context.getSharedPreferences("settings", Context.MODE_PRIVATE).getBoolean("notify_preview", true)
-            val notification = if (!previews) generic.build() else {
-                val replies = synchronized(unseenReplies) {
-                    unseenReplies += text to System.currentTimeMillis()
-                    while (unseenReplies.size > MAX_NOTIFIED_REPLIES) unseenReplies.removeAt(0)
-                    unseenReplies.toList()
-                }
+            val lines = synchronized(unseenReplies) { unseenReplies.toList() }
+            val notification = if (!previews || lines.isEmpty()) {
+                generic.addAction(reply.build()).addAction(markRead.build()).build()
+            } else {
                 val agent = Person.Builder().setName("Your agent")
                     .setIcon(android.graphics.drawable.Icon.createWithResource(context, R.drawable.workspace_avatar)).build()
-                val style = Notification.MessagingStyle(Person.Builder().setName("You").build())
-                replies.forEach { (reply, time) -> style.addMessage(ChatUi.notificationPreview(reply), time, agent) }
-                Notification.Builder(context, "replies")
-                    .setSmallIcon(R.drawable.ic_notification)
-                    .setContentTitle("Your agent")
-                    .setContentText(ChatUi.notificationPreview(text))
+                val you = Person.Builder().setName("You").build()
+                val style = Notification.MessagingStyle(you)
+                lines.forEach { line -> style.addMessage(ChatUi.notificationPreview(line.text), line.timeMs, if (line.mine) you else agent) }
+                val newest = lines.lastOrNull { !it.mine } ?: lines.last()
+                base().setContentTitle("Your agent")
+                    .setContentText(ChatUi.notificationPreview(newest.text))
                     .setStyle(style)
-                    .setNumber(replies.size)
-                    .setCategory(Notification.CATEGORY_MESSAGE)
-                    .setAutoCancel(true)
-                    .setContentIntent(open)
+                    .setNumber(lines.count { !it.mine })
+                    .setOnlyAlertOnce(quiet)
+                    .addAction(reply.build())
+                    .addAction(markRead.build())
                     // A locked screen that hides sensitive content shows the generic text instead.
                     .setPublicVersion(generic.build())
                     .build()
@@ -97,6 +153,13 @@ class ChatService : Service() {
             tunnel?.destroyForcibly()
         }
     }
+    /** Presence fades with time and the tunnel comes and goes, so the home screen widget is checked once a minute. */
+    private val widgetRefresh = object : Runnable {
+        override fun run() {
+            StatusWidget.refresh(this@ChatService)
+            networkRestartHandler.postDelayed(this, 60_000L)
+        }
+    }
     private var networkCallbackRegistered = false
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -117,7 +180,7 @@ class ChatService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onCreate() {
         super.onCreate()
-        inbox = Inbox(this)
+        sharedInbox(this)
         try {
             val manager = getSystemService(ConnectivityManager::class.java)
                 ?: throw IllegalStateException("Connectivity service unavailable")
@@ -178,9 +241,10 @@ class ChatService : Service() {
             .addAction(Notification.Action.Builder(null, "Stop", stopIntent).build())
             .setOngoing(true).build())
         try {
-            server = ChatServer(inbox!!, token, FileStore(this)).also { it.start(30000, false) }
+            server = ChatServer(sharedInbox(this), token, FileStore(this)).also { it.start(30000, false) }
             state = "HTTP ready; starting tunnel"
             worker = Thread { tunnelLoop() }.also { it.start() }
+            networkRestartHandler.post(widgetRefresh)
         } catch (e: Exception) { state = "Server failed: ${e.javaClass.simpleName}"; stopSelf() }
         return START_STICKY
     }
@@ -285,8 +349,10 @@ class ChatService : Service() {
                             edgeRegistered.set(true)
                         }
                         if (edgeRegistered.get() && candidate != null) {
+                            val connected = url == null
                             url = candidate
                             state = "Tunnel connected"
+                            if (connected) StatusWidget.refresh(this)
                         } else if (isNonFatalIcmpWarning(line)) {
                             // Android blocks this optional ICMP proxy check; the tunnel can still connect.
                         } else if (line.contains("ERR", ignoreCase = true) && !edgeRegistered.get()) {
@@ -328,6 +394,7 @@ class ChatService : Service() {
     override fun onDestroy() {
         active = false
         networkRestartHandler.removeCallbacks(networkRestart)
+        networkRestartHandler.removeCallbacks(widgetRefresh)
         if (networkCallbackRegistered) {
             runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(networkCallback) }
             networkCallbackRegistered = false
@@ -339,6 +406,7 @@ class ChatService : Service() {
         tunnelNetwork = null
         tunnelDnsServers = ""
         state = "Stopped"
+        StatusWidget.refresh(this)
         super.onDestroy()
     }
 }

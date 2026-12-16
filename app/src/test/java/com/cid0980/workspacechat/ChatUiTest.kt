@@ -140,4 +140,103 @@ class ChatUiTest {
         assertFalse(ChatUi.replyComing(now, ChatUi.Presence.AWAY, readAt, false))
         assertFalse(ChatUi.replyComing(now, ChatUi.Presence.WORKING, now - ChatUi.REPLY_COMING_WINDOW_MS - 1, false))
     }
+
+    @Test
+    fun pictureTypeComesFromTheBytesNotTheName() {
+        fun bytes(vararg values: Int) = ByteArray(values.size) { values[it].toByte() }
+        assertEquals("image/jpeg", ChatUi.imageMime(bytes(0xFF, 0xD8, 0xFF, 0xE0)))
+        assertEquals("image/png", ChatUi.imageMime(bytes(0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)))
+        assertEquals("image/gif", ChatUi.imageMime("GIF89a".toByteArray()))
+        assertEquals("image/webp", ChatUi.imageMime("RIFF\u0000\u0000\u0000\u0000WEBPVP8 ".toByteArray(Charsets.ISO_8859_1)))
+        assertNull(ChatUi.imageMime("<svg onload=alert(1)>".toByteArray()))
+        assertNull(ChatUi.imageMime("RIFF\u0000\u0000\u0000\u0000WAVE".toByteArray(Charsets.ISO_8859_1)))
+        assertNull(ChatUi.imageMime(ByteArray(0)))
+    }
+
+    @Test
+    fun pictureWithoutACaptionHasAPlainNameForPreviews() {
+        assertEquals("Picture: chart.png", ChatUi.pictureText("chart.png", "  "))
+        assertEquals("Build times this week", ChatUi.pictureText("chart.png", " Build times this week "))
+        assertEquals("Sent a picture: chart.png", ChatUi.notificationPreview("Picture: chart.png"))
+    }
+
+    @Test
+    fun quotesAreShortAndFreeOfFormattingMarks() {
+        assertEquals("Build passed. Run ./gradlew test", ChatUi.quoteExcerpt("**Build passed.**\nRun `./gradlew test`"))
+        assertEquals("File: report.pdf", ChatUi.quoteExcerpt("Attachment: report.pdf (2048 bytes). Download with GET /attachments/read?id=7"))
+        assertEquals("Picture", ChatUi.quoteExcerpt("Picture: chart.png", picture = true))
+        assertEquals("Build times this week", ChatUi.quoteExcerpt("Build times this week", picture = true))
+        val long = ChatUi.quoteExcerpt("word ".repeat(100))
+        assertEquals(ChatUi.QUOTE_CHARS, long.length)
+        assertTrue(long.endsWith("…"))
+    }
+
+    @Test
+    fun searchIgnoresCaseAndCountsFromTheNewestMatch() {
+        // "rebuild" contains the word too, at its own place.
+        assertEquals(listOf(0..4, 16..20), ChatUi.matches("Build passed, rebuild queued", "BUILD"))
+        assertEquals(2, ChatUi.matches("aaaa", "aa").size)
+        assertTrue(ChatUi.matches("anything", "").isEmpty())
+        assertTrue(ChatUi.matches("Build", "test").isEmpty())
+        assertEquals("No matches", ChatUi.searchCount(-1, 0))
+        assertEquals("3 of 7", ChatUi.searchCount(2, 7))
+    }
+
+    @Test
+    fun newAddressIsOfferedOnlyWhenTheAgentHasTheOldOne() {
+        val old = "https://old.trycloudflare.com"
+        val new = "https://new.trycloudflare.com"
+        assertTrue(ChatUi.addressChanged(new, old, null))
+        assertFalse(ChatUi.addressChanged(new, new, null))
+        // Never reached by an agent, offline, or already dismissed for this address.
+        assertFalse(ChatUi.addressChanged(new, null, null))
+        assertFalse(ChatUi.addressChanged(null, old, null))
+        assertFalse(ChatUi.addressChanged(new, old, new))
+        assertTrue(ChatUi.addressChanged(new, old, old))
+    }
+
+    @Test
+    fun oneCardAtATimeAndOnlyWhenSomethingNeedsYou() {
+        val wait = ChatUi.OFFLINE_CARD_AFTER_MS
+        assertEquals(ChatUi.Notice.NONE, ChatUi.notice(false, true, 0, true, 3))
+        assertEquals(ChatUi.Notice.AWAY, ChatUi.notice(false, true, 0, false, 1))
+        assertEquals(ChatUi.Notice.NONE, ChatUi.notice(false, true, 0, false, 0))
+        // A short drop reconnects by itself and stays quiet.
+        assertEquals(ChatUi.Notice.NONE, ChatUi.notice(false, false, wait - 1, false, 2))
+        assertEquals(ChatUi.Notice.OFFLINE, ChatUi.notice(false, false, wait, false, 2))
+        assertEquals(ChatUi.Notice.ADDRESS, ChatUi.notice(true, true, 0, false, 2))
+    }
+
+    @Test
+    fun widgetSaysWhatTheAgentIsDoing() {
+        val tasks = listOf(AgentTask("Read messages", "done"), AgentTask("Build", "active"), AgentTask("Publish", "pending"))
+        assertEquals(
+            ChatUi.WidgetSummary("Build", "1 of 3 steps · 2 new replies", 33, ChatUi.Pose.WORKING),
+            ChatUi.widgetSummary(true, ChatUi.Presence.WORKING, tasks, "Compiling", 0, 2),
+        )
+        assertEquals(
+            ChatUi.WidgetSummary("All steps finished", "1 of 1 steps", 100, ChatUi.Pose.DONE),
+            ChatUi.widgetSummary(true, ChatUi.Presence.WORKING, listOf(AgentTask("Build", "done")), "", 0, 0),
+        )
+        assertEquals(
+            ChatUi.WidgetSummary("Compiling", "Agent working", -1, ChatUi.Pose.WORKING),
+            ChatUi.widgetSummary(true, ChatUi.Presence.WORKING, emptyList(), "Compiling", 0, 0),
+        )
+        assertEquals(
+            ChatUi.WidgetSummary("Agent listening", "Ready for your message", -1, ChatUi.Pose.CALM),
+            ChatUi.widgetSummary(true, ChatUi.Presence.LISTENING, emptyList(), "", 0, 0),
+        )
+        assertEquals(
+            ChatUi.WidgetSummary("No agent listening", "1 new reply · 2 messages waiting", -1, ChatUi.Pose.WAITING),
+            ChatUi.widgetSummary(true, ChatUi.Presence.AWAY, emptyList(), "", 2, 1),
+        )
+        assertEquals(
+            ChatUi.WidgetSummary("No agent listening", "Say resume in Arena", -1, ChatUi.Pose.CALM),
+            ChatUi.widgetSummary(true, ChatUi.Presence.NEVER, emptyList(), "", 0, 0),
+        )
+        assertEquals(
+            ChatUi.WidgetSummary("Bridge offline", "Open the app to reconnect", -1, ChatUi.Pose.ASLEEP),
+            ChatUi.widgetSummary(false, ChatUi.Presence.WORKING, tasks, "Compiling", 1, 0),
+        )
+    }
 }

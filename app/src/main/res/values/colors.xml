@@ -1,0 +1,9 @@
+<resources>
+    <!-- Home screen widget. It follows the system light and dark theme, because it lives outside the app. -->
+    <color name="widget_surface">#FFFFFFFF</color>
+    <color name="widget_line">#FFF3D0D9</color>
+    <color name="widget_ink">#FF3A2B30</color>
+    <color name="widget_muted">#FF846670</color>
+    <color name="widget_accent">#FFC6506B</color>
+    <color name="widget_track">#FFFDE6EC</color>
+</resources>

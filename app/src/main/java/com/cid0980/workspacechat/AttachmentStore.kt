@@ -47,6 +47,16 @@ class AttachmentStore(private val context: Context) {
             buffer.toByteArray()
         } ?: throw IllegalStateException("Cannot open attachment")
 
+        return store(id, name, mime, data)
+    }
+
+    /** Stores a picture an agent sent to the chat. It shares the user's attachment limits and shows up in Settings. */
+    fun saveBytes(name: String, mime: String, data: ByteArray): JSONObject {
+        require(data.size in 1..8_000_000) { "Picture exceeds 8 MB" }
+        return store(allocateId(), name, mime, data)
+    }
+
+    private fun store(id: Long, name: String, mime: String, data: ByteArray): JSONObject {
         synchronized(storageLock) {
             val existing = directory.listFiles()?.filter { it.extension == "bin" }.orEmpty()
             require(existing.size < 30 && existing.sumOf { it.length() } + data.size <= 100_000_000L) {
@@ -76,23 +86,47 @@ class AttachmentStore(private val context: Context) {
         return JSONObject(info.readText()).put("data_base64", Base64.encodeToString(bytes.readBytes(), Base64.NO_WRAP))
     }
 
-    /** Small preview for image attachments shown in chat; null for other files or deleted attachments. */
-    fun thumbnail(id: Long, maxPx: Int): android.graphics.Bitmap? {
-        if (id <= 0 || maxPx <= 0) return null
+    private fun imageFile(id: Long): File? {
+        if (id <= 0) return null
         val info = File(directory, "$id.json")
         val bytes = File(directory, "$id.bin")
         if (!info.exists() || !bytes.exists()) return null
         val mime = runCatching { JSONObject(info.readText()).optString("mime") }.getOrDefault("")
-        if (!mime.startsWith("image/")) return null
+        return bytes.takeIf { mime.startsWith("image/") }
+    }
+
+    /** Width and height of a saved picture without decoding it; null for other files or deleted attachments. */
+    fun imageSize(id: Long): Pair<Int, Int>? {
+        val file = imageFile(id) ?: return null
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        runCatching { android.graphics.BitmapFactory.decodeFile(file.absolutePath, bounds) }
+        return if (bounds.outWidth > 0 && bounds.outHeight > 0) bounds.outWidth to bounds.outHeight else null
+    }
+
+    /** A saved picture decoded near [maxPx] on its longer side; null for other files or deleted attachments. */
+    fun thumbnail(id: Long, maxPx: Int): android.graphics.Bitmap? {
+        if (maxPx <= 0) return null
+        val file = imageFile(id) ?: return null
         return runCatching {
             val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            android.graphics.BitmapFactory.decodeFile(bytes.absolutePath, bounds)
+            android.graphics.BitmapFactory.decodeFile(file.absolutePath, bounds)
             var sample = 1
             while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxPx) sample *= 2
             android.graphics.BitmapFactory.decodeFile(
-                bytes.absolutePath,
+                file.absolutePath,
                 android.graphics.BitmapFactory.Options().apply { inSampleSize = sample },
             )
+        }.getOrNull()
+    }
+
+    /** A saved picture for full-screen viewing, scaled down only as far as needed to keep its longer side within [limitPx]. */
+    fun picture(id: Long, limitPx: Int): android.graphics.Bitmap? {
+        val (width, height) = imageSize(id) ?: return null
+        val file = imageFile(id) ?: return null
+        var sample = 1
+        while (maxOf(width, height) / sample > limitPx) sample *= 2
+        return runCatching {
+            android.graphics.BitmapFactory.decodeFile(file.absolutePath, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
         }.getOrNull()
     }
 
