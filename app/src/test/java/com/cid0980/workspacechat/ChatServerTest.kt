@@ -55,6 +55,26 @@ class ChatServerTest {
         ChatService.lastAgentSeenMs = 0L
     }
 
+    private fun get(path: String): Reply {
+        val connection = URL("http://127.0.0.1:8765$path").openConnection() as HttpURLConnection
+        connection.setRequestProperty("Authorization", "Bearer secret")
+        val code = connection.responseCode
+        val text = (if (code < 400) connection.inputStream else connection.errorStream).bufferedReader().use { it.readText() }
+        return Reply(code, JSONObject(text))
+    }
+
+    @Test
+    fun phoneStorageIsClosedUntilTheUserOpensIt() {
+        assertFalse(get("/storage/status").body.getBoolean("read"))
+
+        val listing = get("/storage/list?path=Download")
+        assertEquals(400, listing.code)
+        assertEquals("All files access is off; the user can switch it on in Settings", listing.body.getString("detail"))
+
+        val write = post("/storage/write", JSONObject().put("path", "Download/a.txt").put("data_base64", "aGk="))
+        assertEquals(400, write.code)
+    }
+
     @Test
     fun everyRouteNeedsTheToken() {
         assertEquals(401, post("/chat/reply", JSONObject().put("text", "Hello"), token = null).code)

@@ -49,6 +49,8 @@ class MainActivity : Activity() {
         const val HEADER_COMPACT_DP = 62
         const val BANNER_FOCUS_Y = .16f
         const val BANNER_NIGHT_DIM = 96
+        /** Files taken from one visit to the picker; the rest can be chosen again. */
+        const val MAX_ATTACH_AT_ONCE = 10
         /** The tunnel needs a few seconds after launch; the offline card waits that long before it appears. */
     }
 
@@ -423,10 +425,12 @@ class MainActivity : Activity() {
             input.setOnReceiveContentListener(arrayOf("image/*")) { _, payload ->
                 val clip = payload.clip
                 val rest = ArrayList<android.content.ClipData.Item>()
+                val pictures = ArrayList<android.net.Uri>()
                 for (i in 0 until clip.itemCount) {
                     val item = clip.getItemAt(i)
-                    if (item.uri != null) attach(item.uri, pictureOnly = true, keep = payload) else rest += item
+                    if (item.uri != null) pictures += item.uri else rest += item
                 }
+                if (pictures.isNotEmpty()) attach(pictures, pictureOnly = true, keep = payload)
                 when {
                     rest.size == clip.itemCount -> payload
                     rest.isEmpty() -> null
@@ -1146,9 +1150,10 @@ class MainActivity : Activity() {
 
     private fun showAddMenu(anchor: View) {
         showList(anchor, false, listOf(
-            Choice(IconDrawable.Kind.FILE, "Attach a file") {
+            Choice(IconDrawable.Kind.FILE, "Attach files") {
                 startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }, 27)
             },
@@ -1290,34 +1295,45 @@ class MainActivity : Activity() {
         val clip = runCatching { clipboard().primaryClip }.getOrNull()
         val uri = (0 until (clip?.itemCount ?: 0)).firstNotNullOfOrNull { clip?.getItemAt(it)?.uri }
         if (uri == null) { Toast.makeText(this, "There is no picture on the clipboard", Toast.LENGTH_SHORT).show(); return }
-        attach(uri, pictureOnly = true)
+        attach(listOf(uri), pictureOnly = true)
     }
 
     /**
-     * Copies one file the user chose (picked, pasted, or put in by the keyboard) into the app's attachment
-     * store and announces it in the chat. [keep] is held until the copy is done, because access to pasted
-     * content ends when the object that delivered it is released.
+     * Copies the files the user chose (picked, pasted, or put in by the keyboard) into the app's attachment
+     * store and announces each in the chat, in the order they were chosen. [keep] is held until the copies
+     * are done, because access to pasted content ends when the object that delivered it is released.
      */
-    private fun attach(uri: android.net.Uri, pictureOnly: Boolean, keep: Any? = null) {
+    private fun attach(chosen: List<android.net.Uri>, pictureOnly: Boolean, keep: Any? = null) {
+        val uris = chosen.take(MAX_ATTACH_AT_ONCE)
         Thread {
+            var attached = 0
+            var problem: String? = null
             try {
-                require(!pictureOnly || contentResolver.getType(uri)?.startsWith("image/") == true) { "that is not a picture" }
                 val inbox = ChatService.sharedInbox(this)
-                // Allocate and save before announcing it in the inbox.
                 val store = AttachmentStore(this)
-                val attachmentId = store.allocateId()
-                val meta = store.save(uri, attachmentId, if (pictureOnly) "pasted-picture" else "attachment")
-                try {
-                    val text = "Attachment: ${meta.getString("name")} (${meta.getInt("size")} bytes). Download with GET /attachments/read?id=$attachmentId"
-                    inbox.add("user", text)
-                } catch (e: Exception) {
-                    store.delete(attachmentId)
-                    throw e
+                for (uri in uris) {
+                    try {
+                        require(!pictureOnly || contentResolver.getType(uri)?.startsWith("image/") == true) { "that is not a picture" }
+                        // Allocate and save before announcing it in the inbox.
+                        val attachmentId = store.allocateId()
+                        val meta = store.save(uri, attachmentId, if (pictureOnly) "pasted-picture" else "attachment")
+                        try {
+                            val text = "Attachment: ${meta.getString("name")} (${meta.getInt("size")} bytes). Download with GET /attachments/read?id=$attachmentId"
+                            inbox.add("user", text)
+                        } catch (e: Exception) {
+                            store.delete(attachmentId)
+                            throw e
+                        }
+                        attached++
+                    } catch (e: Exception) {
+                        problem = e.message ?: "could not read it"
+                    }
                 }
+                val said = ChatUi.attachNotice(attached, uris.size, chosen.size, pictureOnly, problem)
                 runOnUiThread {
                     if (isDestroyed) return@runOnUiThread
-                    stickToBottom = true; lastRevision = inbox.revision; render(inbox)
-                    Toast.makeText(this, if (pictureOnly) "Picture attached" else "File attached", Toast.LENGTH_SHORT).show()
+                    if (attached > 0) { stickToBottom = true; lastRevision = inbox.revision; render(inbox) }
+                    Toast.makeText(this, said, if (attached == chosen.size) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
                 }
             } catch (e: Exception) {
                 runOnUiThread { Toast.makeText(this, "Attachment failed: ${e.message}", Toast.LENGTH_LONG).show() }
@@ -1327,11 +1343,14 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    @Deprecated("Uses Android document picker for individually selected files")
+    @Deprecated("Uses Android document picker for the files the user selects")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != 27 || resultCode != RESULT_OK || data?.data == null) return
-        attach(data.data!!, pictureOnly = false)
+        if (requestCode != 27 || resultCode != RESULT_OK || data == null) return
+        // Several files arrive as a clip, a single one as plain data.
+        val clip = data.clipData
+        val picked = if (clip != null) (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri } else listOfNotNull(data.data)
+        if (picked.isNotEmpty()) attach(picked, pictureOnly = false)
     }
     override fun onResume() {
         super.onResume()

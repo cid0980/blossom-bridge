@@ -49,6 +49,7 @@ class SettingsActivity : Activity() {
     private var statusDot: View? = null
     private var statusDetail: TextView? = null
     private var statusKey = ""
+    private var storageGranted = false
 
     /** One row: its box, both text lines, and the slot at the right edge. */
     private class Line(val box: LinearLayout, val title: TextView, val detail: TextView, val end: FrameLayout)
@@ -112,20 +113,30 @@ class SettingsActivity : Activity() {
     /** A row that opens something: a picker, a dialog, a check. */
     private fun open(title: String, detail: String, run: () -> Unit) = line(title, detail, glyph(IconDrawable.Kind.NEXT, muted), run)
 
-    /** A row with a switch. [changed] runs after the new value is saved. */
-    private fun toggle(title: String, key: String, fallback: Boolean, detail: (Boolean) -> String, changed: () -> Unit = {}) {
+    /**
+     * A row with a switch. [changed] runs after the new value is saved. A switch that opens something up
+     * can ask first: [confirm] gets the step that switches it on and decides whether to run it.
+     */
+    private fun toggle(
+        title: String, key: String, fallback: Boolean, detail: (Boolean) -> String,
+        confirm: ((() -> Unit) -> Unit)? = null, changed: () -> Unit = {},
+    ): Line {
         val on = prefs.getBoolean(key, fallback)
         val switch = PillSwitch(this, on, palette.send, switchOff).apply { layoutParams = FrameLayout.LayoutParams(dp(46), dp(28)) }
         lateinit var row: Line
-        row = line(title, detail(on), switch) {
-            val value = !switch.on
+        fun set(value: Boolean) {
             prefs.edit().putBoolean(key, value).apply()
             switch.flip(value)
             row.detail.text = detail(value)
+            row.detail.visibility = if (row.detail.text.isEmpty()) View.GONE else View.VISIBLE
             row.box.stateDescription = if (value) "On" else "Off"
             changed()
         }
+        row = line(title, detail(on), switch) {
+            if (!switch.on && confirm != null) confirm { set(true) } else set(!switch.on)
+        }
         row.box.stateDescription = if (on) "On" else "Off"
+        return row
     }
 
     /** A row that copies something. It says "Copied" for a moment, then goes back to what it said before. */
@@ -148,13 +159,83 @@ class SettingsActivity : Activity() {
         }
     }
 
+    /** One row of a list inside a pop-up. */
+    private class Pick(val title: String, val detail: String = "", val run: () -> Unit)
+
+    /**
+     * Every pop-up of this screen, in the same look as the screen itself: a title, then text or a list of
+     * rows, then at most two buttons. [danger] gives the confirming button the colour of the revoke row.
+     */
+    private fun sheet(
+        title: String, body: String = "", picks: List<Pick> = emptyList(),
+        cancel: String = "Cancel", confirm: String? = null, danger: Boolean = false, run: () -> Unit = {},
+    ): Dialog {
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val edge = dp(22)
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(0, dp(20), 0, dp(12)); clipToOutline = true
+            background = fill(palette.surface, 22).apply { if (dark) setStroke(dp(1), hairline) }
+        }
+        card.addView(text(title, 18f, ink, true).apply { setPadding(edge, 0, edge, dp(10)) })
+        val inner = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        if (body.isNotEmpty()) inner.addView(text(body, 14f, if (picks.isEmpty()) ink else muted).apply {
+            setLineSpacing(0f, 1.15f); setPadding(edge, 0, edge, dp(8))
+        })
+        for (pick in picks) {
+            if (inner.childCount > 0) {
+                inner.addView(View(this).apply { setBackgroundColor(hairline) }, LinearLayout.LayoutParams(-1, dp(1)).apply { marginStart = edge })
+            }
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dp(54); setPadding(edge, dp(8), edge, dp(8))
+                background = RippleDrawable(ColorStateList.valueOf(tint(palette.accent, 44)), null, ColorDrawable(Color.WHITE))
+                setOnClickListener { dialog.dismiss(); pick.run() }
+            }
+            // A long file name is cut in the middle, so its start and its ending stay readable.
+            row.addView(text(pick.title, 15f, ink, true).apply { setSingleLine(true); ellipsize = TextUtils.TruncateAt.MIDDLE })
+            if (pick.detail.isNotEmpty()) row.addView(text(pick.detail, 12.5f, muted).apply { setPadding(0, dp(2), 0, 0) })
+            inner.addView(row, LinearLayout.LayoutParams(-1, -2))
+        }
+        // Long content scrolls between the title and the buttons, which stay where they are.
+        card.addView(ScrollView(this).apply { addView(inner) }, LinearLayout.LayoutParams(-1, 0, 1f))
+        fun button(label: String, color: Int, fillColor: Int?, tap: () -> Unit) = text(label, 14f, color, true).apply {
+            gravity = Gravity.CENTER; minHeight = dp(40); minWidth = dp(76); setPadding(dp(18), 0, dp(18), 0)
+            background = RippleDrawable(
+                ColorStateList.valueOf(tint(if (fillColor == null) palette.accent else Color.WHITE, 56)),
+                fillColor?.let { fill(it, 20) }, fill(Color.WHITE, 20),
+            )
+            setOnClickListener { dialog.dismiss(); tap() }
+        }
+        val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END; setPadding(dp(14), dp(10), dp(14), 0) }
+        buttons.addView(button(cancel, if (confirm == null) palette.accent else muted, null) {})
+        if (confirm != null) {
+            val confirming = if (danger) button(confirm, CORAL, tint(CORAL, 40), run) else button(confirm, Color.WHITE, palette.send, run)
+            buttons.addView(confirming, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
+        }
+        card.addView(buttons)
+        dialog.setContentView(card, ViewGroup.LayoutParams(-1, -2))
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setLayout(minOf(resources.displayMetrics.widthPixels - dp(40), dp(440)), -2)
+            setDimAmount(.6f)
+        }
+        dialog.show()
+        return dialog
+    }
+
     private fun notice(message:String) = Toast.makeText(this,message,Toast.LENGTH_LONG).show()
     override fun onCreate(savedInstanceState:Bundle?) { super.onCreate(savedInstanceState);showSettings() }
 
     private val statusTick = object : Runnable {
         override fun run() { refreshStatus(); handler.postDelayed(this, 1000) }
     }
-    override fun onResume() { super.onResume(); handler.removeCallbacks(statusTick); handler.post(statusTick) }
+    override fun onResume() {
+        super.onResume()
+        // Coming back from Android's permission screen: the rows should say what was granted there.
+        if (PhoneStorage.androidGranted() != storageGranted) showSettings()
+        handler.removeCallbacks(statusTick); handler.post(statusTick)
+    }
     override fun onPause() { handler.removeCallbacks(statusTick); super.onPause() }
     override fun onDestroy() { handler.removeCallbacksAndMessages(null); super.onDestroy() }
 
@@ -195,7 +276,7 @@ class SettingsActivity : Activity() {
         },LinearLayout.LayoutParams(-1,dp(120)).apply { topMargin=dp(8) })
 
         section("Appearance")
-        toggle("Dark mode", "dark", false, { "" }) { showSettings() }
+        toggle("Dark mode", "dark", false, { "" }, changed = { showSettings() })
         caption("Blossom pink in light mode, deep plum in dark mode.")
 
         section("Notifications")
@@ -237,32 +318,26 @@ Token: $token""".trimIndent()
                 ChatService.url,
                 ChatService.tunnelDiagnostics
             )
-            AlertDialog.Builder(this)
-                .setTitle("Cloudflare diagnostics")
-                .setMessage(report)
-                .setNegativeButton("Close", null)
-                .setPositiveButton("Copy report") { _, _ ->
-                    (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager)
-                        .setPrimaryClip(ClipData.newPlainText("Blossom Bridge diagnostics", report))
-                    notice("Diagnostic report copied. It includes the current tunnel URL, but not your token.")
-                }
-                .show()
+            sheet("Cloudflare diagnostics", report, cancel = "Close", confirm = "Copy report") {
+                (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                    .setPrimaryClip(ClipData.newPlainText("Blossom Bridge diagnostics", report))
+                notice("Diagnostic report copied. It includes the current tunnel URL, but not your token.")
+            }
         }
         open("Start or stop the bridge", "A restarted bridge gets a new address") {
-            AlertDialog.Builder(this).setItems(arrayOf("Start bridge", "Stop bridge")) { _,choice ->
-                if(choice==0)startForegroundService(Intent(this,ChatService::class.java))
-                else stopService(Intent(this,ChatService::class.java))
-            }.show()
+            sheet("Bridge", picks = listOf(
+                Pick("Start bridge", "Connects and gets a new address") { startForegroundService(Intent(this, ChatService::class.java)) },
+                Pick("Stop bridge", "Your agent cannot reach this phone until you start it again") { stopService(Intent(this, ChatService::class.java)) },
+            ), cancel = "Close")
         }
         open("Rotate access token", "Replaces the token without restarting the tunnel") {
-            AlertDialog.Builder(this).setTitle("Rotate token?")
-                .setMessage("The old token will stop working immediately. The current tunnel URL should remain the same; share the new token privately.")
-                .setNegativeButton("Cancel",null).setPositiveButton("Rotate") { _,_->
+            sheet("Rotate token?", "The old token will stop working immediately. The current tunnel URL should remain the same; share the new token privately.",
+                confirm = "Rotate", danger = true) {
                     val key=ByteArray(32).also { SecureRandom().nextBytes(it) }
                     val value=Base64.encodeToString(key,Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
                     if (!prefs.edit().putString("token",value).commit()) {
                         notice("Could not save the new token; the old token is still active")
-                        return@setPositiveButton
+                        return@sheet
                     }
                     try {
                         startForegroundService(Intent(this,ChatService::class.java).setAction("rotate_token"))
@@ -270,7 +345,7 @@ Token: $token""".trimIndent()
                     } catch (e: Exception) {
                         notice("Token saved, but the bridge could not apply it: ${e.message}")
                     }
-                }.show()
+                }
         }
         caption("Your phone hosts this bridge. Share these details only with an agent you trust.")
 
@@ -282,7 +357,30 @@ Token: $token""".trimIndent()
         val revoke = line("Revoke folder access", if (shared) "Stop remote file reads and writes" else "No folder is shared", null,
             if (shared) { { FileStore(this).revoke(); showSettings() } } else null)
         if (shared) revoke.title.setTextColor(CORAL) else { revoke.box.alpha = .4f; revoke.box.isEnabled = false }
-        caption("Only a folder you select in Android's picker. No whole-device storage permission.")
+        caption("One folder you select in Android's picker. The agent reaches nothing else through it.")
+
+        section("All files access")
+        storageGranted = PhoneStorage.androidGranted()
+        val allFiles = prefs.getBoolean(PhoneStorage.KEY_READ, false)
+        toggle("Open any folder by name", PhoneStorage.KEY_READ, false, {
+            when {
+                !it -> "Off"
+                storageGranted -> "The agent can read any folder in phone storage"
+                else -> "Waiting for Android's permission"
+            }
+        }, confirm = { allow ->
+            sheet("Allow all files access?", "Your agent can then open any folder in this phone's storage by name. Anyone who gets the bridge address and token can do the same, so keep the token private and rotate it if it leaks.",
+                confirm = "Allow") {
+                allow()
+                if (!PhoneStorage.androidGranted()) askAndroidForAllFiles()
+            }
+        }, changed = { showSettings() })
+        if (allFiles && !storageGranted) open("Grant it in Android", "Android has to allow it on its own screen") { askAndroidForAllFiles() }
+        val adding = toggle("Let the agent add files", PhoneStorage.KEY_WRITE, false, {
+            if (it) "New files only; nothing is overwritten or deleted" else "Read only"
+        })
+        if (!allFiles) { adding.box.alpha = .4f; adding.box.isEnabled = false }
+        caption("Off until you switch it on. Android keeps other apps' private data out of reach either way.")
 
         section("Chat attachments")
         val attachmentStore = AttachmentStore(this)
@@ -296,13 +394,16 @@ Token: $token""".trimIndent()
         caption("Download the signed release and confirm installation on this phone.")
 
         val version=packageManager.getPackageInfo(packageName,0)
-        column.addView(text("Blossom Bridge · v${version.versionName} (${version.longVersionCode})\nDeveloper: cid0980\nSource: github.com/cid0980/workspace-live-chat\nChat bridge only · no Accessibility, overlay, camera, SMS, or broad storage control.",12f,muted).apply {
+        column.addView(text("Blossom Bridge · v${version.versionName} (${version.longVersionCode})\nDeveloper: cid0980\nSource: github.com/cid0980/workspace-live-chat\nChat bridge only · no Accessibility, overlay, camera or SMS. All files access only if you switch it on.",12f,muted).apply {
             setLineSpacing(0f,1.15f);setPadding(dp(4),dp(22),dp(4),0)
         })
         if (keepScroll > 0) list.post { list.scrollTo(0, keepScroll) }
     }
-    private fun formatBytes(bytes: Long): String = if (bytes < 1_000_000L) "$bytes B"
-        else String.format(Locale.getDefault(), "%.1f MB", bytes / 1_000_000.0)
+    private fun formatBytes(bytes: Long): String = when {
+        bytes < 1_000L -> "$bytes B"
+        bytes < 1_000_000L -> String.format(Locale.getDefault(), "%.0f kB", bytes / 1_000.0)
+        else -> String.format(Locale.getDefault(), "%.1f MB", bytes / 1_000_000.0)
+    }
 
     private fun manageAttachments() {
         val store = AttachmentStore(this)
@@ -311,23 +412,25 @@ Token: $token""".trimIndent()
             notice("No saved attachments")
             return
         }
-        val labels = saved.map { "${it.name} · ${formatBytes(it.size)}" }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("Saved attachments (${saved.size})")
-            .setItems(labels) { _, index ->
-                val item = saved[index]
-                AlertDialog.Builder(this)
-                    .setTitle("Delete attachment?")
-                    .setMessage("${item.name} will no longer be downloadable. Its chat announcement will remain.")
-                    .setNegativeButton("Keep", null)
-                    .setPositiveButton("Delete") { _, _ ->
-                        notice(if (store.delete(item.id)) "Attachment deleted" else "Attachment could not be deleted")
-                        showSettings()
-                    }
-                    .show()
+        sheet("Saved attachments (${saved.size})", "Tap one to delete it.", saved.map { item ->
+            Pick(item.name, formatBytes(item.size)) {
+                sheet("Delete attachment?", "${item.name} will no longer be downloadable. Its chat announcement will remain.",
+                    cancel = "Keep", confirm = "Delete", danger = true) {
+                    notice(if (store.delete(item.id)) "Attachment deleted" else "Attachment could not be deleted")
+                    showSettings()
+                }
             }
-            .setNegativeButton("Close", null)
-            .show()
+        }, cancel = "Close")
+    }
+
+    /** Android grants all files access only on its own screen; this opens it for this app. */
+    private fun askAndroidForAllFiles() {
+        try {
+            startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
+        } catch (_: Exception) {
+            runCatching { startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
+                .onFailure { notice("Open Android settings, Apps, Special app access, All files access") }
+        }
     }
 
     private fun selectFolder() {
@@ -381,19 +484,18 @@ Token: $token""".trimIndent()
         }.start()
     }
     private fun install(file:File,version:String) {
-        AlertDialog.Builder(this).setTitle("Install Blossom Bridge $version?")
-            .setMessage("The APK signature matches this app. Android will ask you to approve the update.")
-            .setNegativeButton("Not now",null).setPositiveButton("Continue") { _,_->
+        sheet("Install Blossom Bridge $version?", "The APK signature matches this app. Android will ask you to approve the update.",
+            cancel = "Not now", confirm = "Continue") {
                 if(!packageManager.canRequestPackageInstalls()) {
                     notice("Allow installs from Blossom Bridge, then tap Check for update again")
                     startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:$packageName")))
-                    return@setPositiveButton
+                    return@sheet
                 }
                 val uri=FileProvider.getUriForFile(this,"$packageName.fileprovider",file)
                 startActivity(Intent(Intent.ACTION_VIEW).apply {
                     setDataAndType(uri,"application/vnd.android.package-archive")
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                 })
-            }.show()
+            }
     }
 }

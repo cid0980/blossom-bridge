@@ -65,7 +65,7 @@ class SettingsActivityTest {
         val last = shown.indexOf("Rotate access token")
         val caption = shown.indexOf("Your phone hosts this bridge. Share these details only with an agent you trust.")
         assertTrue(shown.toString(), title in 0 until first && first < last && last < caption)
-        assertTrue(shown.indexOf("Only a folder you select in Android's picker. No whole-device storage permission.") > shown.indexOf("Revoke folder access"))
+        assertTrue(shown.indexOf("One folder you select in Android's picker. The agent reaches nothing else through it.") > shown.indexOf("Revoke folder access"))
     }
 
     @Test
@@ -122,6 +122,58 @@ class SettingsActivityTest {
 
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(3))
         assertEquals(listOf("Copy connection details", "The HTTPS address and the token together"), texts(row))
+    }
+
+    /** The content of the pop-up that is open now. */
+    private fun popup(): View = org.robolectric.shadows.ShadowDialog.getLatestDialog().window!!.decorView
+
+    @Test
+    fun popupsWearTheAppsColours() {
+        prefs.edit().putBoolean("dark", true).commit()
+        val root = open()
+        rowOf(root, "Start or stop the bridge").performClick()
+
+        val shown = popup()
+        val title = text(shown, "Bridge")!!
+        assertEquals(Palette(true).ink, title.currentTextColor)
+        // The card is the dark surface of the app, not Android's white dialog.
+        val card = title.parent as View
+        assertEquals(Palette(true).surface, (card.background as android.graphics.drawable.GradientDrawable).color!!.defaultColor)
+        assertNotNull(text(shown, "Start bridge"))
+        assertNotNull(text(shown, "Stop bridge"))
+        assertEquals(Palette(true).accent, text(shown, "Close")!!.currentTextColor)
+
+        text(shown, "Close")!!.performClick()
+        assertFalse(org.robolectric.shadows.ShadowDialog.getLatestDialog().isShowing)
+    }
+
+    @Test
+    fun allFilesAccessStartsOffAndAsksFirst() {
+        val root = open()
+        val row = rowOf(root, "Open any folder by name")
+        assertEquals("Off", row.stateDescription)
+        // Adding files cannot be switched on while reading is off.
+        assertFalse(rowOf(root, "Let the agent add files").isEnabled)
+
+        row.performClick()
+        val asked = popup()
+        assertNotNull(text(asked, "Allow all files access?"))
+        assertFalse(prefs.getBoolean(PhoneStorage.KEY_READ, false))
+
+        text(asked, "Allow")!!.performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertTrue(prefs.getBoolean(PhoneStorage.KEY_READ, false))
+        // Android has not granted it yet, so the row says so and a second row leads to Android's screen.
+        assertNotNull(text(root, "Waiting for Android's permission"))
+        assertNotNull(text(root, "Grant it in Android"))
+        assertTrue(rowOf(root, "Let the agent add files").isEnabled)
+        assertFalse(prefs.getBoolean(PhoneStorage.KEY_WRITE, false))
+
+        // Switching it off again needs no question.
+        rowOf(root, "Open any folder by name").performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(prefs.getBoolean(PhoneStorage.KEY_READ, false))
     }
 
     @Test

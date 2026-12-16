@@ -80,6 +80,21 @@ object ChatUi {
     const val FOLD_CHARS = 700
     const val FOLD_LINES = 14
 
+    /** What the chat says after files were attached: how many arrived, how many did not, and whether some were left out. */
+    fun attachNotice(attached: Int, tried: Int, chosen: Int, pictures: Boolean, problem: String?): String {
+        val noun = if (pictures) "picture" else "file"
+        val reason = problem ?: "could not be read"
+        val parts = ArrayList<String>()
+        parts += when (attached) {
+            0 -> "Attachment failed: $reason"
+            1 -> "${noun.replaceFirstChar { it.uppercase() }} attached"
+            else -> "$attached ${noun}s attached"
+        }
+        if (attached in 1 until tried) parts += "${tried - attached} failed: $reason"
+        if (chosen > tried) parts += "Only $tried at a time; choose the rest again"
+        return parts.joinToString(". ")
+    }
+
     private val attachmentPattern =
         Regex("^Attachment: (.+) \\((\\d+) bytes\\)\\. Download with GET /attachments/read\\?id=(\\d+)$")
 

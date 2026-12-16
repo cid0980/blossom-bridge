@@ -217,12 +217,12 @@ class MainActivityTest {
         assertEquals(listOf("Search the chat", "Settings", "Dark mode"), listLines())
 
         find(root) { it.contentDescription == "Attach a file or mark urgent" }!!.performClick()
-        assertEquals(listOf("Attach a file", "Mark the next message urgent"), listLines())
+        assertEquals(listOf("Attach files", "Mark the next message urgent"), listLines())
         pick("Mark the next message urgent")
         assertTrue(listLines().isEmpty())
         assertNotNull(text(root, "Urgent: the next message is marked urgent"))
         find(root) { it.contentDescription == "Attach a file or mark urgent" }!!.performClick()
-        assertEquals(listOf("Attach a file", "Remove the urgent mark"), listLines())
+        assertEquals(listOf("Attach files", "Remove the urgent mark"), listLines())
         pick("Remove the urgent mark")
         assertNull(text(root, "Urgent: the next message is marked urgent"))
 
@@ -242,12 +242,41 @@ class MainActivityTest {
         val root = open()
 
         find(root) { it.contentDescription == "Attach a file or mark urgent" }!!.performClick()
-        assertEquals(listOf("Attach a file", "Paste a picture", "Mark the next message urgent"), listLines())
+        assertEquals(listOf("Attach files", "Paste a picture", "Mark the next message urgent"), listLines())
 
         // Copied text is not offered as a picture.
         clipboard.setPrimaryClip(android.content.ClipData.newPlainText("note", "just words"))
         find(root) { it.contentDescription == "Attach a file or mark urgent" }!!.performClick()
-        assertEquals(listOf("Attach a file", "Mark the next message urgent"), listLines())
+        assertEquals(listOf("Attach files", "Mark the next message urgent"), listLines())
+    }
+
+    @Test
+    fun severalPickedFilesAreAttachedInTheOrderChosen() {
+        val app = RuntimeEnvironment.getApplication()
+        val picked = (1..3).map { android.net.Uri.parse("content://documents/file$it") }
+        picked.forEachIndexed { i, uri -> shadowOf(app.contentResolver).registerInputStream(uri, java.io.ByteArrayInputStream(ByteArray(i + 1))) }
+        val root = open()
+        val activity = root.context as android.app.Activity
+
+        find(root) { it.contentDescription == "Attach a file or mark urgent" }!!.performClick()
+        pick("Attach files")
+        val asked = shadowOf(activity).nextStartedActivityForResult
+        assertTrue(asked.intent.getBooleanExtra(android.content.Intent.EXTRA_ALLOW_MULTIPLE, false))
+
+        // Android hands several files back as a clip.
+        val clip = android.content.ClipData.newRawUri("", picked[0])
+        picked.drop(1).forEach { clip.addItem(android.content.ClipData.Item(it)) }
+        shadowOf(activity).receiveResult(asked.intent, android.app.Activity.RESULT_OK, android.content.Intent().apply { clipData = clip })
+        val deadline = System.currentTimeMillis() + 5_000
+        while (inbox.messages().length() < 3 && System.currentTimeMillis() < deadline) Thread.sleep(20)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        val sent = inbox.messages()
+        assertEquals(
+            listOf(1, 2, 3).map { "Attachment: attachment ($it bytes)." },
+            (0 until sent.length()).map { sent.getJSONObject(it).getString("text").substringBefore(" Download") },
+        )
+        assertEquals("3 files attached", org.robolectric.shadows.ShadowToast.getTextOfLatestToast())
     }
 
     @Test

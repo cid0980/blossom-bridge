@@ -5,7 +5,10 @@ import org.json.JSONObject
 import java.util.concurrent.Semaphore
 
 /** Bearer token is required on EVERY route. Never put it in query strings or logs. */
-class ChatServer(private val inbox: Inbox, token: String, private val files: FileStore) : NanoHTTPD("127.0.0.1", 8765) {
+class ChatServer(
+    private val inbox: Inbox, token: String, private val files: FileStore,
+    private val storage: PhoneStorage = PhoneStorage(files.context()),
+) : NanoHTTPD("127.0.0.1", 8765) {
     @Volatile private var token = token
     private val longPollSlots = Semaphore(4)
     private val maxRequestBytes = 11_500_000L
@@ -67,6 +70,11 @@ class ChatServer(private val inbox: Inbox, token: String, private val files: Fil
                 "GET /files/list" -> JSONObject().put("folder",files.folderName()).put("files",files.list())
                 "GET /files/read" -> files.read(session.parameters["name"]?.firstOrNull() ?: "")
                 "POST /files/write" -> files.write(body.getString("name"),body.optString("mime","application/octet-stream"),body.getString("data_base64"))
+                // All files access: closed until the user switches it on in Settings.
+                "GET /storage/status" -> storage.status()
+                "GET /storage/list" -> storage.list(session.parameters["path"]?.firstOrNull() ?: "")
+                "GET /storage/read" -> storage.read(session.parameters["path"]?.firstOrNull() ?: "")
+                "POST /storage/write" -> storage.write(body.getString("path"), body.getString("data_base64"))
                 "GET /chat/history" -> JSONObject().put("messages", inbox.messages(session.parameters["after"]?.firstOrNull()?.toLongOrNull() ?: 0L))
                 "GET /chat/unread" -> JSONObject().put("messages", inbox.messages(unreadOnly = true))
                 "POST /chat/ack" -> {

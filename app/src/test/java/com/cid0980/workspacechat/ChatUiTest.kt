@@ -239,4 +239,14 @@ class ChatUiTest {
             ChatUi.widgetSummary(false, ChatUi.Presence.WORKING, tasks, "Compiling", 1, 0),
         )
     }
+
+    @Test
+    fun attachNoticeCountsWhatArrived() {
+        assertEquals("File attached", ChatUi.attachNotice(1, 1, 1, false, null))
+        assertEquals("Picture attached", ChatUi.attachNotice(1, 1, 1, true, null))
+        assertEquals("3 files attached", ChatUi.attachNotice(3, 3, 3, false, null))
+        assertEquals("2 pictures attached. 1 failed: that is not a picture", ChatUi.attachNotice(2, 3, 3, true, "that is not a picture"))
+        assertEquals("Attachment failed: too large", ChatUi.attachNotice(0, 2, 2, false, "too large"))
+        assertEquals("10 files attached. Only 10 at a time; choose the rest again", ChatUi.attachNotice(10, 10, 14, false, null))
+    }
 }
