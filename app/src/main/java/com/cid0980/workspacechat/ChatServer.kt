@@ -60,6 +60,7 @@ class ChatServer(private val inbox: Inbox, token: String, private val files: Fil
                     ChatService.agentMessage = message
                     ChatService.agentTasks = tasks
                     StatusWidget.refresh(files.context())
+                    ChatService.refreshBridgeNotification(files.context())
                     JSONObject().put("state", state).put("message", message).put("tasks", AgentTask.toJson(tasks))
                 }
                 "GET /attachments/read" -> AttachmentStore(files.context()).read(session.parameters["id"]?.firstOrNull()?.toLongOrNull() ?: 0L)

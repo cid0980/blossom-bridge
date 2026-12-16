@@ -33,6 +33,62 @@ class ChatService : Service() {
         const val ACTION_MARK_READ = "com.cid0980.workspacechat.NOTIFICATION_MARK_READ"
         const val KEY_REPLY_TEXT = "reply_text"
         private const val MAX_NOTIFIED_REPLIES = 6
+        const val BRIDGE_NOTIFICATION = 1
+        @Volatile private var bridgeShown = false
+        @Volatile private var bridgeNoticeKey: ChatUi.BridgeNotice? = null
+
+        /** The ongoing notification. While the agent works it shows the same steps as the task card in the chat. */
+        fun bridgeNotification(context: Context): Notification {
+            val previews = context.getSharedPreferences("settings", Context.MODE_PRIVATE).getBoolean("notify_preview", true)
+            val presence = ChatUi.presence(System.currentTimeMillis(), lastAgentSeenMs, agentState)
+            return bridgeNotification(context, ChatUi.bridgeNotice(presence, agentTasks, agentMessage, previews))
+        }
+
+        internal fun bridgeNotification(context: Context, notice: ChatUi.BridgeNotice): Notification {
+            val stop = PendingIntent.getService(
+                context, 1, Intent(context, ChatService::class.java).setAction("stop"),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            val builder = Notification.Builder(context, "bridge").setContentTitle(notice.title)
+                .setContentText(notice.text)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setLargeIcon(android.graphics.BitmapFactory.decodeResource(context.resources, R.drawable.workspace_avatar))
+                .setContentIntent(PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
+                .addAction(Notification.Action.Builder(null, "Stop", stop).build())
+                .setOnlyAlertOnce(true)
+                .setOngoing(true)
+            if (notice.total > 0) builder.setProgress(notice.total, notice.done, false)
+            if (notice.steps.isNotEmpty()) {
+                val style = Notification.InboxStyle().setBigContentTitle(notice.title)
+                notice.steps.forEach { step ->
+                    val mark = when (step.state) { "done" -> "✓"; "active" -> "▸"; else -> "·" }
+                    val line = android.text.SpannableString("$mark  ${step.text}")
+                    if (step.state == "active") {
+                        line.setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD), 0, line.length, 0)
+                    }
+                    style.addLine(line)
+                }
+                style.setSummaryText(listOf("${notice.done} of ${notice.total} done", notice.more).filter { it.isNotEmpty() }.joinToString(" · "))
+                builder.style = style
+            }
+            return builder.build()
+        }
+
+        /** Called when the agent's status changes, and once a minute because a working status fades. */
+        fun refreshBridgeNotification(context: Context) {
+            if (!bridgeShown) return
+            val previews = context.getSharedPreferences("settings", Context.MODE_PRIVATE).getBoolean("notify_preview", true)
+            val presence = ChatUi.presence(System.currentTimeMillis(), lastAgentSeenMs, agentState)
+            val notice = ChatUi.bridgeNotice(presence, agentTasks, agentMessage, previews)
+            if (notice == bridgeNoticeKey) return
+            bridgeNoticeKey = notice
+            try {
+                (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+                    .notify(BRIDGE_NOTIFICATION, bridgeNotification(context, notice))
+            } catch (_: SecurityException) {
+                // Notifications are declined; the task card in the chat still shows the steps.
+            }
+        }
 
         private class Line(val text: String, val timeMs: Long, val mine: Boolean)
         /** What the reply notification shows: replies that arrived while the chat was off screen, and answers typed into it. */
@@ -157,6 +213,7 @@ class ChatService : Service() {
     private val widgetRefresh = object : Runnable {
         override fun run() {
             StatusWidget.refresh(this@ChatService)
+            refreshBridgeNotification(this@ChatService)
             networkRestartHandler.postDelayed(this, 60_000L)
         }
     }
@@ -232,14 +289,9 @@ class ChatService : Service() {
         }
         val channel = NotificationChannel("bridge", "Workspace chat bridge", NotificationManager.IMPORTANCE_LOW)
         (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(channel)
-        val stopIntent = PendingIntent.getService(this, 1, Intent(this, ChatService::class.java).setAction("stop"), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        startForeground(1, Notification.Builder(this, "bridge").setContentTitle("Blossom Bridge")
-            .setContentText("Secure chat bridge is running")
-            .setSmallIcon(R.drawable.ic_notification)
-            .setLargeIcon(android.graphics.BitmapFactory.decodeResource(resources, R.drawable.workspace_avatar))
-            .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
-            .addAction(Notification.Action.Builder(null, "Stop", stopIntent).build())
-            .setOngoing(true).build())
+        startForeground(BRIDGE_NOTIFICATION, bridgeNotification(this))
+        bridgeNoticeKey = null
+        bridgeShown = true
         try {
             server = ChatServer(sharedInbox(this), token, FileStore(this)).also { it.start(30000, false) }
             state = "HTTP ready; starting tunnel"
@@ -406,6 +458,7 @@ class ChatService : Service() {
         tunnelNetwork = null
         tunnelDnsServers = ""
         state = "Stopped"
+        bridgeShown = false
         StatusWidget.refresh(this)
         super.onDestroy()
     }

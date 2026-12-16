@@ -28,7 +28,6 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
-import org.robolectric.shadows.ShadowPopupMenu
 
 @RunWith(RobolectricTestRunner::class)
 class MainActivityTest {
@@ -49,6 +48,18 @@ class MainActivityTest {
     }
 
     private fun text(root: View, value: String) = find(root) { it is TextView && it.text.toString() == value } as TextView?
+
+    /** The lines of the pop-up list that is open, or nothing when none is. */
+    private fun listLines(): List<String> {
+        val list = shadowOf(RuntimeEnvironment.getApplication()).latestPopupWindow
+        return if (list != null && list.isShowing) texts(list.contentView) else emptyList()
+    }
+
+    private fun pick(line: String) {
+        val list = shadowOf(RuntimeEnvironment.getApplication()).latestPopupWindow
+        (text(list.contentView, line)!!.parent as View).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+    }
 
     private fun open(): ViewGroup {
         val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
@@ -96,18 +107,32 @@ class MainActivityTest {
         val shown = texts(root)
 
         assertTrue(shown.toString(), shown.any { it.startsWith("Agent working") })
-        // The task bar names the current step and the one after it.
+        // Closed, the task bar names the current step and the one after it; the steps are not listed.
         assertTrue(shown.toString(), "NOW" in shown)
         assertTrue(shown.toString(), "Next: Publish the APK" in shown)
-        assertEquals(2, shown.count { it == "Run tests" })
-        val finished = text(root, "Read messages")!!
-        assertTrue(finished.paintFlags and Paint.STRIKE_THRU_TEXT_FLAG != 0)
-        assertEquals(0, text(root, "Publish the APK")!!.paintFlags and Paint.STRIKE_THRU_TEXT_FLAG)
+        assertEquals(1, shown.count { it == "Run tests" })
+        assertNull(text(root, "Read messages"))
         assertNotNull(find(root) { it.contentDescription == "1 of 3 steps done" })
+        assertNotNull(find(root) { it.contentDescription == "Show steps" })
+        // Nothing sits under the composer any more.
+        assertTrue(shown.toString(), ChatUi.WORKING_HINT !in shown)
         assertTrue(shown.toString(), "photo.jpg" in shown)
         assertTrue(shown.toString(), shown.none { it.startsWith("Attachment:") })
 
-        // Tapping the bar folds the step list away and keeps the summary.
+        // Tapping the bar opens the list below it. The header then only counts, so no step is named twice.
+        find(root) { it.contentDescription == "Agent working: Run tests" }!!.performClick()
+        val open = texts(root)
+        assertTrue(open.toString(), "Tasks · 1 of 3 done" in open)
+        assertTrue(open.toString(), "NOW" !in open && "Next: Publish the APK" !in open)
+        assertEquals(1, open.count { it == "Run tests" })
+        val finished = text(root, "Read messages")!!
+        assertTrue(finished.paintFlags and Paint.STRIKE_THRU_TEXT_FLAG != 0)
+        assertEquals(0, text(root, "Publish the APK")!!.paintFlags and Paint.STRIKE_THRU_TEXT_FLAG)
+        assertNotNull(find(root) { it.contentDescription == "In progress: Run tests" })
+        assertNotNull(find(root) { it.contentDescription == "Hide steps" })
+        assertTrue(open.toString(), ChatUi.WORKING_HINT in open)
+
+        // Tapping again folds the step list away and brings the summary back.
         find(root) { it.contentDescription == "Agent working: Run tests" }!!.performClick()
         assertNull(text(root, "Read messages"))
         assertNotNull(text(root, "Next: Publish the APK"))
@@ -179,9 +204,50 @@ class MainActivityTest {
 
     private fun openSearch(root: View): EditText {
         find(root) { it.contentDescription == "Menu" }!!.performClick()
-        val menu = ShadowPopupMenu.getLatestPopupMenu()
-        shadowOf(menu).onMenuItemClickListener.onMenuItemClick(menu.menu.findItem(3))
+        pick("Search the chat")
         return find(root) { it is EditText && it.hint == "Search the chat" } as EditText
+    }
+
+    @Test
+    fun menusAreTheAppsOwnLists() {
+        inbox.add("agent", "The build passed.")
+        val root = open()
+
+        find(root) { it.contentDescription == "Menu" }!!.performClick()
+        assertEquals(listOf("Search the chat", "Settings", "Dark mode"), listLines())
+
+        find(root) { it.contentDescription == "Attach a file or mark urgent" }!!.performClick()
+        assertEquals(listOf("Attach a file", "Mark the next message urgent"), listLines())
+        pick("Mark the next message urgent")
+        assertTrue(listLines().isEmpty())
+        assertNotNull(text(root, "Urgent: the next message is marked urgent"))
+        find(root) { it.contentDescription == "Attach a file or mark urgent" }!!.performClick()
+        assertEquals(listOf("Attach a file", "Remove the urgent mark"), listLines())
+        pick("Remove the urgent mark")
+        assertNull(text(root, "Urgent: the next message is marked urgent"))
+
+        text(root, "The build passed.")!!.performLongClick()
+        assertEquals(listOf("Reply", "Copy"), listLines())
+        pick("Copy")
+        val clipboard = RuntimeEnvironment.getApplication().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        assertEquals("The build passed.", clipboard.primaryClip!!.getItemAt(0).text.toString())
+    }
+
+    @Test
+    fun aCopiedPictureCanBePastedFromTheAddList() {
+        val clipboard = RuntimeEnvironment.getApplication().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(
+            android.content.ClipData("screenshot", arrayOf("image/png"), android.content.ClipData.Item(android.net.Uri.parse("content://media/picture/1"))),
+        )
+        val root = open()
+
+        find(root) { it.contentDescription == "Attach a file or mark urgent" }!!.performClick()
+        assertEquals(listOf("Attach a file", "Paste a picture", "Mark the next message urgent"), listLines())
+
+        // Copied text is not offered as a picture.
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("note", "just words"))
+        find(root) { it.contentDescription == "Attach a file or mark urgent" }!!.performClick()
+        assertEquals(listOf("Attach a file", "Mark the next message urgent"), listLines())
     }
 
     @Test

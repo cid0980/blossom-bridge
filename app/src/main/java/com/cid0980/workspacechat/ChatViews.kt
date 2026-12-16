@@ -31,7 +31,7 @@ import android.widget.ScrollView
 // Small drawn pieces of the chat screen. Every icon is a shape, so nothing depends on a font glyph.
 
 internal class IconDrawable(private val kind: Kind, color: Int, private val stroke: Float) : Drawable() {
-    enum class Kind { SEND, PLUS, CLOSE, MENU, UP, DOWN, SEARCH, REPLY }
+    enum class Kind { SEND, PLUS, CLOSE, MENU, UP, DOWN, SEARCH, REPLY, COPY, SETTINGS, MOON, SUN, FILE, URGENT, PICTURE, NEXT, CHECK }
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND; strokeWidth = stroke; this.color = color
@@ -68,6 +68,56 @@ internal class IconDrawable(private val kind: Kind, color: Int, private val stro
                 }, paint)
                 lines(canvas, x - u * .35f, y - u * .8f, x - u, y - u * .15f, x - u * .35f, y + u * .5f)
             }
+            Kind.COPY -> {
+                // A sheet in front, and the corner of the one behind it.
+                canvas.drawRoundRect(x - u, y - u * .45f, x + u * .45f, y + u, u * .3f, u * .3f, paint)
+                lines(canvas, x - u * .4f, y - u, x + u, y - u, x + u, y + u * .4f)
+            }
+            Kind.SETTINGS -> {
+                // Two sliders.
+                lines(canvas, x - u, y - u * .55f, x + u, y - u * .55f)
+                lines(canvas, x - u, y + u * .55f, x + u, y + u * .55f)
+                paint.style = Paint.Style.FILL
+                canvas.drawCircle(x + u * .4f, y - u * .55f, stroke * 1.5f, paint)
+                canvas.drawCircle(x - u * .4f, y + u * .55f, stroke * 1.5f, paint)
+            }
+            Kind.MOON -> {
+                paint.style = Paint.Style.FILL
+                val moon = Path().apply { addCircle(x - u * .1f, y + u * .1f, u, Path.Direction.CW) }
+                val bite = Path().apply { addCircle(x + u * .45f, y - u * .45f, u * .85f, Path.Direction.CW) }
+                moon.op(bite, Path.Op.DIFFERENCE)
+                canvas.drawPath(moon, paint)
+            }
+            Kind.SUN -> {
+                canvas.drawCircle(x, y, u * .45f, paint)
+                for (i in 0 until 8) {
+                    val angle = Math.PI * i / 4
+                    val dx = Math.cos(angle).toFloat(); val dy = Math.sin(angle).toFloat()
+                    lines(canvas, x + dx * u * .85f, y + dy * u * .85f, x + dx * u * 1.15f, y + dy * u * 1.15f)
+                }
+            }
+            Kind.FILE -> {
+                // A page with a folded corner.
+                canvas.drawPath(Path().apply {
+                    moveTo(x + u * .15f, y - u); lineTo(x - u * .75f, y - u); lineTo(x - u * .75f, y + u)
+                    lineTo(x + u * .75f, y + u); lineTo(x + u * .75f, y - u * .4f); close()
+                }, paint)
+                lines(canvas, x + u * .15f, y - u, x + u * .15f, y - u * .4f, x + u * .75f, y - u * .4f)
+            }
+            Kind.NEXT -> lines(canvas, x - u * .45f, y - u * .9f, x + u * .45f, y, x - u * .45f, y + u * .9f)
+            Kind.CHECK -> lines(canvas, x - u, y + u * .05f, x - u * .3f, y + u * .75f, x + u, y - u * .65f)
+            Kind.PICTURE -> {
+                // A framed picture: a hill and the sun.
+                canvas.drawRoundRect(x - u, y - u * .8f, x + u, y + u * .8f, u * .3f, u * .3f, paint)
+                lines(canvas, x - u * .75f, y + u * .5f, x - u * .15f, y - u * .1f, x + u * .3f, y + u * .35f)
+                paint.style = Paint.Style.FILL
+                canvas.drawCircle(x + u * .45f, y - u * .3f, stroke * .7f, paint)
+            }
+            Kind.URGENT -> {
+                lines(canvas, x, y - u, x, y + u * .2f)
+                paint.style = Paint.Style.FILL
+                canvas.drawCircle(x, y + u * .9f, stroke * .75f, paint)
+            }
             Kind.MENU -> {
                 paint.style = Paint.Style.FILL
                 for (i in -1..1) canvas.drawCircle(x + i * u * 1.15f, y, stroke * 1.05f, paint)
@@ -103,50 +153,59 @@ internal class PortraitDrawable(private val picture: Bitmap, ring: Int, private 
     @Deprecated("Required by Drawable") override fun getOpacity() = PixelFormat.TRANSLUCENT
 }
 
-/** Step marker: hollow ring to do, ring with a dot in progress, ticked disc when done. */
-internal class StepDrawable(
-    private val state: String, private val done: Int, private val active: Int,
-    private val idle: Int, private val tick: Int, private val stroke: Float,
-) : Drawable() {
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND; strokeWidth = stroke }
-    override fun draw(canvas: Canvas) {
-        val x = bounds.exactCenterX(); val y = bounds.exactCenterY()
-        val r = minOf(bounds.width(), bounds.height()) / 2f - stroke
+/**
+ * Step mark in the task list. Nothing here looks tappable: a ticked rose disc when done, a dot with a slow
+ * pulse while in progress, and a small faint dot for what is still to come.
+ */
+internal class StepMark(context: Context, private val state: String, private val rose: Int, private val tick: Int, private val faint: Int) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
+    override fun onDraw(canvas: Canvas) {
+        val x = width / 2f; val y = height / 2f
+        val r = minOf(width, height) / 2f
+        paint.style = Paint.Style.FILL
         when (state) {
             "done" -> {
-                paint.style = Paint.Style.FILL; paint.color = done
-                canvas.drawCircle(x, y, r + stroke / 2, paint)
-                paint.style = Paint.Style.STROKE; paint.color = tick
-                canvas.drawPath(Path().apply { moveTo(x - r * .45f, y + r * .04f); lineTo(x - r * .1f, y + r * .38f); lineTo(x + r * .48f, y - r * .3f) }, paint)
+                paint.color = rose
+                canvas.drawCircle(x, y, r * .86f, paint)
+                paint.style = Paint.Style.STROKE; paint.color = tick; paint.strokeWidth = r * .2f
+                canvas.drawPath(Path().apply { moveTo(x - r * .38f, y + r * .03f); lineTo(x - r * .08f, y + r * .32f); lineTo(x + r * .4f, y - r * .26f) }, paint)
             }
             "active" -> {
-                paint.style = Paint.Style.STROKE; paint.color = active
-                canvas.drawCircle(x, y, r, paint)
-                paint.style = Paint.Style.FILL
-                canvas.drawCircle(x, y, r * .45f, paint)
+                // A ring grows out of the dot and fades, about once every second and a half.
+                val phase = (SystemClock.uptimeMillis() % PULSE_MS) / PULSE_MS.toFloat()
+                paint.color = rose
+                paint.alpha = (110 * (1f - phase)).toInt()
+                canvas.drawCircle(x, y, r * (.42f + .55f * phase), paint)
+                paint.alpha = 255
+                canvas.drawCircle(x, y, r * .42f, paint)
+                if (isShown) postInvalidateDelayed(48)
             }
             else -> {
-                paint.style = Paint.Style.STROKE; paint.color = idle
-                canvas.drawCircle(x, y, r, paint)
+                paint.color = faint
+                canvas.drawCircle(x, y, r * .26f, paint)
             }
         }
     }
-    override fun setAlpha(alpha: Int) { paint.alpha = alpha }
-    override fun setColorFilter(filter: ColorFilter?) { paint.colorFilter = filter }
-    @Deprecated("Required by Drawable") override fun getOpacity() = PixelFormat.TRANSLUCENT
+    private companion object { const val PULSE_MS = 1500L }
 }
 
-/** Progress ring with the count in the middle; it glides from the previous share to the new one. */
+/**
+ * Progress ring with the count in the middle; it glides from the previous share to the new one. The step
+ * in progress shows as a faint arc that breathes, so the ring never looks idle while work is going on.
+ */
 internal class ProgressRing(context: Context, private val track: Int, private val fill: Int, private val ink: Int) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
     private val arc = RectF()
     private var shown = 0f
+    private var working = 0f
     private var label = ""
     private var animator: android.animation.ValueAnimator? = null
 
-    fun show(from: Float, to: Float, text: String) {
+    /** [active] is the share of the ring that belongs to the step in progress, or 0 when no step is. */
+    fun show(from: Float, to: Float, active: Float, text: String) {
         label = text
         shown = from
+        working = active
         animator?.cancel()
         if (from == to) { invalidate(); return }
         animator = android.animation.ValueAnimator.ofFloat(from, to).apply {
@@ -162,12 +221,46 @@ internal class ProgressRing(context: Context, private val track: Int, private va
         paint.style = Paint.Style.STROKE; paint.strokeWidth = stroke
         paint.color = track
         canvas.drawOval(arc, paint)
+        val done = shown.coerceIn(0f, 1f)
+        if (working > 0f) {
+            val breath = (kotlin.math.sin(SystemClock.uptimeMillis() % BREATH_MS / BREATH_MS.toFloat() * 2 * Math.PI) + 1) / 2
+            paint.color = fill
+            paint.alpha = (60 + 85 * breath).toInt()
+            canvas.drawArc(arc, -90f + 360f * done, 360f * working.coerceAtMost(1f - done), false, paint)
+            if (isShown) postInvalidateDelayed(48)
+        }
         paint.color = fill
-        if (shown > 0f) canvas.drawArc(arc, -90f, 360f * shown.coerceAtMost(1f), false, paint)
+        if (done > 0f) canvas.drawArc(arc, -90f, 360f * done, false, paint)
         paint.style = Paint.Style.FILL; paint.color = ink
         paint.typeface = Typeface.DEFAULT_BOLD; paint.textAlign = Paint.Align.CENTER
         paint.textSize = width * (if (label.length > 3) .25f else .3f)
         canvas.drawText(label, width / 2f, height / 2f - (paint.descent() + paint.ascent()) / 2, paint)
+    }
+    private companion object { const val BREATH_MS = 2000L }
+}
+
+/** An on/off switch drawn as a pill. The knob slides and the track changes colour when it is flipped. */
+internal class PillSwitch(context: Context, on: Boolean, private val onColor: Int, private val offColor: Int) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val blend = android.animation.ArgbEvaluator()
+    private var at = if (on) 1f else 0f
+    var on = on
+        private set
+
+    fun flip(value: Boolean) {
+        on = value
+        android.animation.ValueAnimator.ofFloat(at, if (value) 1f else 0f).apply {
+            duration = 160
+            addUpdateListener { at = it.animatedValue as Float; invalidate() }
+            start()
+        }
+    }
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat(); val h = height.toFloat(); val r = h / 2
+        paint.color = blend.evaluate(at, offColor, onColor) as Int
+        canvas.drawRoundRect(0f, 0f, w, h, r, r, paint)
+        paint.color = android.graphics.Color.WHITE
+        canvas.drawCircle(r + (w - h) * at, r, r - h * .13f, paint)
     }
 }
 

@@ -11,7 +11,10 @@ import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.Typeface
+import android.content.res.ColorStateList
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.text.Editable
 import android.text.InputFilter
 import android.text.InputType
@@ -51,6 +54,9 @@ class MainActivity : Activity() {
 
     private class Quote(val id: Long, val agent: Boolean, val text: String)
 
+    /** One line of a pop-up list. */
+    private class Choice(val icon: IconDrawable.Kind, val text: String, val run: () -> Unit)
+
     private class Row(
         val id: Long, val agent: Boolean, val timeMs: Long, val urgent: Boolean, var acknowledged: Boolean,
         val dayKey: String, val dayText: String, val style: Style,
@@ -84,7 +90,6 @@ class MainActivity : Activity() {
     private lateinit var searchInput: EditText
     private lateinit var searchCount: TextView
     private lateinit var sendButton: ImageView
-    private lateinit var hint: TextView
     private val rows = ArrayList<Row>()
     private val openedReplies = HashSet<Long>()
     private var welcome: View? = null
@@ -94,13 +99,21 @@ class MainActivity : Activity() {
     private var stickToBottom = true
     private var unseenReplies = 0
     private var urgentOn = false
-    private var tasksExpanded = true
+    private var tasksExpanded = false
     private var lastProgress = 0f
     private var compact = false
     private var tallest = 0
     private var lastUserAckMs = 0L
     private var agentRepliedSince = false
     private var quoting: Quote? = null
+    private var openList: PopupWindow? = null
+    private var sendReady: Boolean? = null
+    private var jumpShown = false
+    /** True while the chat glides to the newest message after "Jump to latest". */
+    private var gliding = false
+    private val endGlide = Runnable { gliding = false }
+    private var listWasShown: Boolean? = null
+    private var turnChevron = false
     private var lastNotice = ChatUi.Notice.NONE
     private var offlineSince = 0L
     private val searchHits = ArrayList<Row>()
@@ -185,8 +198,6 @@ class MainActivity : Activity() {
                 ChatUi.addressChanged(ChatService.url, ChatService.agentUrl(this@MainActivity), settings.getString("dismissed_url", null)),
                 online, now - offlineSince, present, unread,
             ))
-            show(hint, lastNotice == ChatUi.Notice.NONE && !compact)
-            setText(hint, ChatUi.composerHint(online, presence))
             if (inbox.revision != lastRevision) {
                 lastRevision = inbox.revision; render(inbox)
             }
@@ -198,7 +209,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        tasksExpanded = getSharedPreferences("settings", MODE_PRIVATE).getBoolean("steps_open", true)
+        tasksExpanded = getSharedPreferences("settings", MODE_PRIVATE).getBoolean("steps_open", false)
         window.navigationBarColor = c.canvasEnd
         val root = col().apply {
             background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(c.canvas, c.canvasEnd))
@@ -218,17 +229,21 @@ class MainActivity : Activity() {
         jump = label("Jump to latest", 13f, c.accent, true).apply {
             background = bg(c.surface, 18, true); elevation = dp(3).toFloat()
             setPadding(dp(16), dp(8), dp(16), dp(8)); visibility = View.GONE
-            setOnClickListener { unseenReplies = 0; stickToBottom = true; scrollToEnd(); updateJump() }
+            setOnClickListener { unseenReplies = 0; glideToEnd() }
         }
         chat.addView(jump, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(10) })
         root.addView(chat, LinearLayout.LayoutParams(-1, 0, 1f))
         // Follow the newest message when content grows or the keyboard resizes the list,
         // unless the reader has scrolled away to read older messages.
         scroll.setOnScrollChangeListener { _, _, _, _, _ ->
-            stickToBottom = content.height - scroll.height - scroll.scrollY <= dp(24)
+            val atEnd = content.height - scroll.height - scroll.scrollY <= dp(24)
+            if (atEnd) gliding = false
+            stickToBottom = atEnd || gliding
             if (stickToBottom) unseenReplies = 0
             updateJump()
         }
+        // A finger on the list ends the glide, so the reader is never pulled away from what they stopped at.
+        scroll.setOnTouchListener { _, _ -> gliding = false; false }
         val follow = View.OnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
             if (bottom - top != oldBottom - oldTop && stickToBottom) scroll.post { scrollToEnd() }
         }
@@ -243,8 +258,6 @@ class MainActivity : Activity() {
         root.addView(taskCard)
 
         root.addView(buildComposer(), LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), dp(4), dp(12), dp(4)) })
-        hint = label("", 11f, c.muted).apply { gravity = Gravity.CENTER; setPadding(dp(16), dp(2), dp(16), 0) }
-        root.addView(hint, LinearLayout.LayoutParams(-1, -2))
         root.addView(View(this), LinearLayout.LayoutParams(-1, dp(8)))
         // When the keyboard takes half the screen, the banner and the step list give their room to the chat.
         root.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
@@ -296,6 +309,11 @@ class MainActivity : Activity() {
             background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(sky, tint(sky, 0)))
         }, FrameLayout.LayoutParams(-1, dp(14)))
 
+        // A dark shade under the title and the menu, so white stays readable on any banner picture.
+        header.addView(View(this).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Color.TRANSPARENT, Color.argb(72, 0, 0, 0), Color.argb(132, 0, 0, 0)))
+        }, FrameLayout.LayoutParams(-1, dp(76), Gravity.BOTTOM))
+
         val bar = row().apply { gravity = Gravity.BOTTOM; setPadding(dp(14), 0, dp(2), dp(9)) }
         bar.addView(portrait(Color.WHITE, 2, "Workspace assistant avatar"), LinearLayout.LayoutParams(dp(44), dp(44)))
         val titles = col().apply { setPadding(dp(11), 0, 0, 0) }
@@ -335,7 +353,10 @@ class MainActivity : Activity() {
 
     private fun buildTypingRow(): LinearLayout {
         val line = row().apply { gravity = Gravity.BOTTOM; visibility = View.GONE; setPadding(0, 0, 0, dp(12)) }
-        line.addView(portrait(c.line, 1, null), LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(8) })
+        // She is at her desk while the answer is written.
+        line.addView(picture(R.drawable.character_working_small, 20, "Assistant working").apply {
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(8) })
         val bubble = row().apply { background = bubbleShape(Style.AGENT, true); setPadding(dp(14), dp(10), dp(14), dp(10)) }
         bubble.addView(TypingDots(this, c.accent), LinearLayout.LayoutParams(dp(30), dp(14)))
         bubble.addView(label("Read · working on a reply", 12.5f, c.muted).apply { setPadding(dp(10), 0, 0, 0) })
@@ -397,9 +418,27 @@ class MainActivity : Activity() {
                 override fun afterTextChanged(s: Editable?) { updateComposer() }
             })
         }
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            // Paste in the box, or a picture from the keyboard: pictures become attachments, text is pasted as usual.
+            input.setOnReceiveContentListener(arrayOf("image/*")) { _, payload ->
+                val clip = payload.clip
+                val rest = ArrayList<android.content.ClipData.Item>()
+                for (i in 0 until clip.itemCount) {
+                    val item = clip.getItemAt(i)
+                    if (item.uri != null) attach(item.uri, pictureOnly = true, keep = payload) else rest += item
+                }
+                when {
+                    rest.size == clip.itemCount -> payload
+                    rest.isEmpty() -> null
+                    else -> android.view.ContentInfo.Builder(payload)
+                        .setClip(android.content.ClipData(clip.description, rest[0]).apply { rest.drop(1).forEach { addItem(it) } })
+                        .build()
+                }
+            }
+        }
         line.addView(input, LinearLayout.LayoutParams(0, -2, 1f))
-        sendButton = icon(IconDrawable.Kind.SEND, Color.WHITE, "Send message").apply {
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(c.bubble, c.bubbleEnd)).apply { shape = GradientDrawable.OVAL }
+        sendButton = icon(IconDrawable.Kind.SEND, c.muted, "Send message").apply {
+            background = oval(c.chip)
             setOnClickListener { send() }
         }
         line.addView(sendButton, LinearLayout.LayoutParams(dp(40), dp(40)).apply { bottomMargin = dp(1) })
@@ -411,7 +450,6 @@ class MainActivity : Activity() {
         if (on == compact || isDestroyed) return
         compact = on
         header.layoutParams = header.layoutParams.apply { height = dp(if (on) HEADER_COMPACT_DP else HEADER_DP) }
-        show(hint, !on && lastNotice == ChatUi.Notice.NONE)
         // Force the task bar to redraw without its step list (or with it again).
         val key = lastTaskKey
         lastTaskKey = ""
@@ -420,7 +458,12 @@ class MainActivity : Activity() {
 
     private fun updateComposer() {
         val ready = input.text.toString().isNotBlank()
-        sendButton.alpha = if (ready) 1f else .4f
+        if (ready != sendReady) {
+            // Quiet while the box is empty; filled rose as soon as there is something to send.
+            sendReady = ready
+            sendButton.background = oval(if (ready) c.send else c.chip)
+            sendButton.setImageDrawable(IconDrawable(IconDrawable.Kind.SEND, if (ready) Color.WHITE else c.muted, dp(2).toFloat()))
+        }
         show(urgentBar, urgentOn)
         val quote = quoting
         show(quoteBar, quote != null)
@@ -430,9 +473,27 @@ class MainActivity : Activity() {
         }
     }
     private fun scrollToEnd() = scroll.scrollTo(0, content.bottom)
+    /** "Jump to latest": the chat glides down instead of snapping. */
+    private fun glideToEnd() {
+        stickToBottom = true; gliding = true
+        scroll.smoothScrollTo(0, content.bottom)
+        handler.removeCallbacks(endGlide); handler.postDelayed(endGlide, 900)
+        updateJump()
+    }
+    /** The pill fades and slides in when you scroll away from the newest message, and out again when you are back. */
     private fun updateJump() {
-        show(jump, !stickToBottom && rows.isNotEmpty())
         setText(jump, when (unseenReplies) { 0 -> "Jump to latest"; 1 -> "1 new reply"; else -> "$unseenReplies new replies" })
+        val wanted = !stickToBottom && rows.isNotEmpty()
+        if (wanted == jumpShown) return
+        jumpShown = wanted
+        val drop = dp(10).toFloat()
+        jump.animate().cancel()
+        if (wanted) {
+            jump.alpha = 0f; jump.translationY = drop; jump.visibility = View.VISIBLE
+            jump.animate().alpha(1f).translationY(0f).setDuration(160).withEndAction(null).start()
+        } else {
+            jump.animate().alpha(0f).translationY(drop).setDuration(140).withEndAction { if (!jumpShown) jump.visibility = View.GONE }.start()
+        }
     }
     private fun copy(text: String, done: String) {
         (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager)
@@ -452,17 +513,10 @@ class MainActivity : Activity() {
     }
 
     private fun showMessageMenu(anchor: View, id: Long, agent: Boolean, quote: String, copyText: String) {
-        popup(anchor, if (agent) Gravity.START else Gravity.END).apply {
-            menu.add(0, 1, 0, "Reply")
-            menu.add(0, 2, 1, "Copy")
-            setOnMenuItemClickListener { item ->
-                when (item.itemId) {
-                    1 -> startQuote(id, agent, quote)
-                    2 -> copy(copyText, "Message copied")
-                }
-                true
-            }
-        }.show()
+        showList(anchor, !agent, listOf(
+            Choice(IconDrawable.Kind.REPLY, "Reply") { startQuote(id, agent, quote) },
+            Choice(IconDrawable.Kind.COPY, "Copy") { copy(copyText, "Message copied") },
+        ))
     }
 
     /** Scrolls to a message that is still in the chat and blinks it once. */
@@ -478,11 +532,11 @@ class MainActivity : Activity() {
     /** The message being answered, shown at the top of the answer. Tapping it goes to the original. */
     private fun quoteBlock(quote: JSONObject, onRose: Boolean): View {
         val box = row().apply {
-            background = bg(if (onRose) Color.argb(48, 255, 255, 255) else c.chip, 10)
+            background = bg(if (onRose) Color.argb(48, 255, 255, 255) else c.quote, 10)
             setPadding(dp(8), dp(5), dp(10), dp(6))
         }
         box.addView(View(this).apply { background = bg(if (onRose) Color.WHITE else c.accent, 2) },
-            LinearLayout.LayoutParams(dp(3), -1).apply { marginEnd = dp(8) })
+            LinearLayout.LayoutParams(dp(4), -1).apply { marginEnd = dp(8) })
         val words = col()
         val fromAgent = quote.optString("from") == "agent"
         words.addView(label(if (fromAgent) "Your agent" else "You", 12f, if (onRose) Color.WHITE else c.accent, true))
@@ -774,7 +828,8 @@ class MainActivity : Activity() {
         if (choices != null) container.addView(choices, LinearLayout.LayoutParams(-1, -2).apply { marginStart = dp(36); topMargin = dp(8) })
         val footer = label("", 11f, c.muted).apply {
             gravity = if (agent) Gravity.START else Gravity.END
-            setPadding(dp(if (agent) 40 else 4), dp(4), dp(4), 0)
+            // The time starts at the bubble's left edge: past the portrait and the gap beside it.
+            setPadding(dp(if (agent) 36 else 4), dp(4), dp(4), 0)
         }
         container.addView(footer, LinearLayout.LayoutParams(-1, -2))
         return Row(
@@ -1020,49 +1075,94 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun popup(anchor: View, gravity: Int): PopupMenu {
-        val themed = ContextThemeWrapper(this, if (dark) android.R.style.Theme_DeviceDefault else android.R.style.Theme_DeviceDefault_Light)
-        return PopupMenu(themed, anchor, gravity)
+    /**
+     * The app's own pop-up list: a rounded card in the chat colours, one line per choice with a drawn icon.
+     * It opens under [anchor], or above it when there is no room below (the + button, a message low on screen).
+     */
+    private fun showList(anchor: View, alignEnd: Boolean, offered: List<Choice?>) {
+        val choices = offered.filterNotNull()
+        openList?.dismiss()
+        val card = col().apply {
+            background = bg(c.surface, 18, true); setPadding(dp(6), dp(6), dp(6), dp(6))
+            minimumWidth = dp(208); elevation = dp(8).toFloat()
+            outlineAmbientShadowColor = c.header; outlineSpotShadowColor = c.header
+        }
+        // Room around the card, so its shadow is not cut off at the edge of the pop-up.
+        val room = dp(12)
+        val frame = FrameLayout(this).apply {
+            setPadding(room, room, room, room); clipToPadding = false
+            addView(card, FrameLayout.LayoutParams(-2, -2))
+        }
+        val list = PopupWindow(frame, -2, -2, true).apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT)); isOutsideTouchable = true
+        }
+        list.setOnDismissListener { if (openList === list) openList = null }
+        for (choice in choices) {
+            val line = row().apply {
+                minimumHeight = dp(48); setPadding(dp(8), dp(6), dp(16), dp(6))
+                background = RippleDrawable(ColorStateList.valueOf(tint(c.accent, 46)), null, bg(Color.WHITE, 13))
+                isClickable = true; isFocusable = true
+                setOnClickListener { list.dismiss(); choice.run() }
+            }
+            line.addView(ImageView(this).apply {
+                setImageDrawable(IconDrawable(choice.icon, c.accent, dp(2).toFloat())); background = oval(c.accentSoft)
+            }, LinearLayout.LayoutParams(dp(34), dp(34)))
+            line.addView(label(choice.text, 15f), LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(12) })
+            card.addView(line, LinearLayout.LayoutParams(-1, -2))
+        }
+        // The part of the window that is not under the keyboard or the system bars.
+        val free = Rect().also(anchor::getWindowVisibleDisplayFrame)
+        frame.measure(
+            View.MeasureSpec.makeMeasureSpec(free.width(), View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(free.height(), View.MeasureSpec.AT_MOST),
+        )
+        val width = frame.measuredWidth; val height = frame.measuredHeight
+        val at = IntArray(2).also(anchor::getLocationInWindow)
+        val gap = dp(4) - room
+        val x = (if (alignEnd) at[0] + anchor.width - width + room else at[0] - room)
+            .coerceIn(free.left, maxOf(free.left, free.right - width))
+        val below = at[1] + anchor.height + gap
+        val above = at[1] - height - gap
+        val y = when {
+            below + height <= free.bottom -> below
+            above >= free.top -> above
+            else -> free.top + (free.height() - height) / 2
+        }
+        openList = list
+        list.showAtLocation(anchor, Gravity.NO_GRAVITY, x, y)
     }
 
     private fun showMenu(anchor: View) {
-        popup(anchor, Gravity.END).apply {
-            menu.add(0, 3, 0, "Search the chat")
-            menu.add(0, 1, 1, "Settings")
-            menu.add(0, 2, 2, if (dark) "Light mode" else "Dark mode")
-            setOnMenuItemClickListener { item ->
-                when (item.itemId) {
-                    3 -> openSearch()
-                    1 -> startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
-                    2 -> {
-                        saveDraft()
-                        getSharedPreferences("settings", MODE_PRIVATE).edit().putBoolean("dark", !dark).apply()
-                        recreate()
-                    }
-                }
-                true
-            }
-        }.show()
+        showList(anchor, true, listOf(
+            Choice(IconDrawable.Kind.SEARCH, "Search the chat") { openSearch() },
+            Choice(IconDrawable.Kind.SETTINGS, "Settings") { startActivity(Intent(this, SettingsActivity::class.java)) },
+            Choice(if (dark) IconDrawable.Kind.SUN else IconDrawable.Kind.MOON, if (dark) "Light mode" else "Dark mode") {
+                saveDraft()
+                getSharedPreferences("settings", MODE_PRIVATE).edit().putBoolean("dark", !dark).apply()
+                recreate()
+            },
+        ))
     }
 
     private fun showAddMenu(anchor: View) {
-        popup(anchor, Gravity.START).apply {
-            menu.add(0, 1, 0, "Attach a file")
-            menu.add(0, 2, 1, if (urgentOn) "Remove the urgent mark" else "Mark the next message urgent")
-            setOnMenuItemClickListener { item ->
-                when (item.itemId) {
-                    1 -> startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                        addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }, 27)
-                    2 -> { urgentOn = !urgentOn; updateComposer() }
-                }
-                true
-            }
-        }.show()
+        showList(anchor, false, listOf(
+            Choice(IconDrawable.Kind.FILE, "Attach a file") {
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }, 27)
+            },
+            if (clipboardHasPicture()) Choice(IconDrawable.Kind.PICTURE, "Paste a picture") { pastePicture() } else null,
+            Choice(IconDrawable.Kind.URGENT, if (urgentOn) "Remove the urgent mark" else "Mark the next message urgent") {
+                urgentOn = !urgentOn; updateComposer()
+            },
+        ))
     }
 
-    /** Task bar above the typing box: a progress ring, the current step, what comes next, and the step list on tap. */
+    /**
+     * Task card above the typing box. Closed, it is one bar: the progress ring, the current step and what
+     * comes next. Open, the bar turns into a plain header and the steps unfold under it, each named once.
+     */
     private fun renderTasks(working: Boolean) {
         val tasks = if (working) ChatService.agentTasks else emptyList()
         val key = "$working:${ChatService.agentMessage}:$tasksExpanded:$compact:$tasks"
@@ -1070,8 +1170,13 @@ class MainActivity : Activity() {
         lastTaskKey = key
         taskCard.removeAllViews()
         show(taskCard, working)
-        if (!working) { lastProgress = 0f; return }
+        if (!working) { lastProgress = 0f; listWasShown = null; return }
         val headline = ChatUi.taskHeadline(tasks, ChatService.agentMessage)
+        val listShown = tasks.isNotEmpty() && tasksExpanded && !compact
+        val toggled = turnChevron && listWasShown != null && listWasShown != listShown
+        turnChevron = false
+        listWasShown = listShown
+        val done = tasks.count { it.state == "done" }
         val panel = col().apply { background = bg(c.surface, 18, true); elevation = dp(2).toFloat(); clipToOutline = true }
         val head = row().apply { setPadding(dp(10), dp(8), dp(6), dp(8)) }
         if (tasks.isNotEmpty() && headline.label == "DONE") {
@@ -1079,11 +1184,14 @@ class MainActivity : Activity() {
             lastProgress = 1f
             head.addView(picture(R.drawable.character_done, 21, "All steps finished"), LinearLayout.LayoutParams(dp(42), dp(42)))
         } else if (tasks.isNotEmpty()) {
-            val done = tasks.count { it.state == "done" }
             val share = done / tasks.size.toFloat()
+            val active = if (tasks.any { it.state == "active" }) 1f / tasks.size else 0f
+            head.addView(picture(R.drawable.character_working_small, 20, "Assistant working").apply {
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(7) })
             head.addView(ProgressRing(this, c.chip, c.accent, c.ink).apply {
                 contentDescription = "$done of ${tasks.size} steps done"
-                show(lastProgress, share, ChatUi.taskProgress(tasks))
+                show(lastProgress, share, active, ChatUi.taskProgress(tasks))
             }, LinearLayout.LayoutParams(dp(42), dp(42)))
             lastProgress = share
         } else {
@@ -1091,32 +1199,39 @@ class MainActivity : Activity() {
             head.addView(picture(R.drawable.character_working_small, 21, "Assistant working"), LinearLayout.LayoutParams(dp(42), dp(42)))
         }
         val words = col().apply { setPadding(dp(11), 0, dp(4), 0) }
-        words.addView(label(headline.label, 10.5f, c.accent, true).apply { letterSpacing = .08f })
-        words.addView(label(headline.title, 14.5f, c.ink, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
-        if (headline.detail.isNotEmpty()) {
-            words.addView(label(headline.detail, 12.5f, c.muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+        if (listShown) {
+            // The steps are listed right below, so the header only counts them.
+            words.addView(label("Tasks · $done of ${tasks.size} done", 14.5f, c.ink, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+        } else {
+            words.addView(label(headline.label, 10.5f, c.accent, true).apply { letterSpacing = .08f })
+            words.addView(label(headline.title, 14.5f, c.ink, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+            if (headline.detail.isNotEmpty()) {
+                words.addView(label(headline.detail, 12.5f, c.muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+            }
         }
         head.addView(words, LinearLayout.LayoutParams(0, -2, 1f))
         head.contentDescription = "Agent working: ${headline.title}"
-        val listShown = tasks.isNotEmpty() && tasksExpanded && !compact
         if (tasks.isNotEmpty()) {
-            head.addView(icon(if (listShown) IconDrawable.Kind.DOWN else IconDrawable.Kind.UP, c.muted, if (listShown) "Hide steps" else "Show steps"),
-                LinearLayout.LayoutParams(dp(36), dp(36)))
+            // The arrow points down while the list is closed and turns to point up once it is open.
+            val turned = if (listShown) 180f else 0f
+            head.addView(icon(IconDrawable.Kind.DOWN, c.muted, if (listShown) "Hide steps" else "Show steps").apply {
+                rotation = if (toggled) 180f - turned else turned
+                if (toggled) animate().rotation(turned).setDuration(200).start()
+            }, LinearLayout.LayoutParams(dp(36), dp(36)))
             head.setOnClickListener {
                 tasksExpanded = !tasksExpanded
                 getSharedPreferences("settings", MODE_PRIVATE).edit().putBoolean("steps_open", tasksExpanded).apply()
+                turnChevron = true
                 renderTasks(true)
             }
         }
+        panel.addView(head)
         if (listShown) {
             val list = col().apply { setPadding(dp(14), dp(6), dp(14), dp(4)) }
             var current: View? = null
             tasks.forEach { task ->
                 val item = row().apply { setPadding(0, dp(5), 0, dp(5)) }
-                val marker = View(this).apply {
-                    background = StepDrawable(task.state, c.online, c.accent, c.muted, c.surface, dp(2).toFloat() * .8f)
-                }
-                item.addView(marker, LinearLayout.LayoutParams(dp(18), dp(18)))
+                item.addView(StepMark(this, task.state, c.accent, c.surface, tint(c.muted, 120)), LinearLayout.LayoutParams(dp(18), dp(18)))
                 item.addView(label(task.text, 13f, if (task.state == "done") c.muted else c.ink, task.state == "active").apply {
                     setPadding(dp(10), 0, 0, 0)
                     // Finished steps are crossed out, so the list reads like a checklist.
@@ -1126,13 +1241,13 @@ class MainActivity : Activity() {
                 if (task.state == "active" && current == null) current = item
                 list.addView(item)
             }
-            // The list opens upward from the bar: steps first, the summary line stays next to the typing box.
-            val steps = CappedScroll(this, dp(148)).apply { isVerticalScrollBarEnabled = false; addView(list) }
+            list.addView(label(ChatUi.WORKING_HINT, 11.5f, c.muted).apply { setPadding(0, dp(6), 0, dp(4)) })
+            val steps = CappedScroll(this, dp(172)).apply { isVerticalScrollBarEnabled = false; addView(list) }
+            panel.addView(View(this).apply { setBackgroundColor(c.line) }, LinearLayout.LayoutParams(-1, dp(1)).apply { setMargins(dp(14), 0, dp(14), dp(2)) })
             panel.addView(steps)
-            panel.addView(View(this).apply { setBackgroundColor(c.line) }, LinearLayout.LayoutParams(-1, dp(1)).apply { setMargins(dp(14), dp(2), dp(14), 0) })
             current?.let { item -> steps.post { steps.scrollTo(0, maxOf(0, item.top - dp(56))) } }
+            if (toggled) { steps.alpha = 0f; steps.animate().alpha(1f).setDuration(200).start() }
         }
-        panel.addView(head)
         taskCard.addView(panel, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), dp(4), dp(12), dp(4)) })
     }
 
@@ -1165,18 +1280,33 @@ class MainActivity : Activity() {
         getSharedPreferences("settings", MODE_PRIVATE).edit().putString("draft", input.text.toString()).apply()
     }
 
-    @Deprecated("Uses Android document picker for individually selected files")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != 27 || resultCode != RESULT_OK || data?.data == null) return
-        val uri = data.data!!
+    private fun clipboard() = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+
+    /** Looks only at what kind of thing was copied, never at the content itself. */
+    private fun clipboardHasPicture(): Boolean =
+        runCatching { clipboard().primaryClipDescription?.hasMimeType("image/*") == true }.getOrDefault(false)
+
+    private fun pastePicture() {
+        val clip = runCatching { clipboard().primaryClip }.getOrNull()
+        val uri = (0 until (clip?.itemCount ?: 0)).firstNotNullOfOrNull { clip?.getItemAt(it)?.uri }
+        if (uri == null) { Toast.makeText(this, "There is no picture on the clipboard", Toast.LENGTH_SHORT).show(); return }
+        attach(uri, pictureOnly = true)
+    }
+
+    /**
+     * Copies one file the user chose (picked, pasted, or put in by the keyboard) into the app's attachment
+     * store and announces it in the chat. [keep] is held until the copy is done, because access to pasted
+     * content ends when the object that delivered it is released.
+     */
+    private fun attach(uri: android.net.Uri, pictureOnly: Boolean, keep: Any? = null) {
         Thread {
             try {
+                require(!pictureOnly || contentResolver.getType(uri)?.startsWith("image/") == true) { "that is not a picture" }
                 val inbox = ChatService.sharedInbox(this)
                 // Allocate and save before announcing it in the inbox.
                 val store = AttachmentStore(this)
                 val attachmentId = store.allocateId()
-                val meta = store.save(uri, attachmentId)
+                val meta = store.save(uri, attachmentId, if (pictureOnly) "pasted-picture" else "attachment")
                 try {
                     val text = "Attachment: ${meta.getString("name")} (${meta.getInt("size")} bytes). Download with GET /attachments/read?id=$attachmentId"
                     inbox.add("user", text)
@@ -1187,12 +1317,21 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     if (isDestroyed) return@runOnUiThread
                     stickToBottom = true; lastRevision = inbox.revision; render(inbox)
-                    Toast.makeText(this, "File attached", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, if (pictureOnly) "Picture attached" else "File attached", Toast.LENGTH_SHORT).show()
                 }
             } catch (e: Exception) {
                 runOnUiThread { Toast.makeText(this, "Attachment failed: ${e.message}", Toast.LENGTH_LONG).show() }
+            } finally {
+                java.lang.ref.Reference.reachabilityFence(keep)
             }
         }.start()
+    }
+
+    @Deprecated("Uses Android document picker for individually selected files")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != 27 || resultCode != RESULT_OK || data?.data == null) return
+        attach(data.data!!, pictureOnly = false)
     }
     override fun onResume() {
         super.onResume()
@@ -1207,5 +1346,5 @@ class MainActivity : Activity() {
         if (searchBar.visibility == View.VISIBLE) closeSearch() else super.onBackPressed()
     }
     override fun onPause() { ChatService.chatVisible = false; handler.removeCallbacks(tick); saveDraft(); super.onPause() }
-    override fun onDestroy() { thumbnails.shutdownNow(); super.onDestroy() }
+    override fun onDestroy() { openList?.dismiss(); thumbnails.shutdownNow(); super.onDestroy() }
 }

@@ -38,6 +38,10 @@ class Palette(dark: Boolean) {
     val searchHit = Color.rgb(255, 228, 150)
     val searchCurrent = Color.rgb(255, 176, 66)
     val searchInk = Color.rgb(58, 43, 48)
+    /** The send button once there is something to send. */
+    val send = Color.rgb(168, 74, 99)
+    /** A quoted message inside a reply: a light wash instead of a box. */
+    val quote = if (dark) Color.argb(15, 255, 255, 255) else Color.argb(20, 198, 80, 107)
 }
 
 /** One step of the agent's optional task list. Display only; it is not proof of background work. */
@@ -115,11 +119,8 @@ object ChatUi {
         }
     }
 
-    fun composerHint(online: Boolean, presence: Presence): String = when {
-        !online -> "Offline. Messages are saved on this phone."
-        presence == Presence.WORKING || presence == Presence.LISTENING -> "Your agent reads new messages between steps."
-        else -> "No agent is listening. Messages are saved; say resume in Arena."
-    }
+    /** Shown at the foot of the open step list. */
+    const val WORKING_HINT = "Your agent reads new messages between steps."
 
     fun parseAttachment(text: String): Attachment? {
         val match = attachmentPattern.matchEntire(text) ?: return null
@@ -193,6 +194,35 @@ object ChatUi {
             next != null -> TaskHeadline("NOW", note.ifEmpty { "Getting ready" }, "Next: ${next.text}")
             else -> TaskHeadline("DONE", note.ifEmpty { "All steps finished" }, "")
         }
+    }
+
+    /** One step as the bridge notification lists it. */
+    data class NoticeStep(val text: String, val state: String)
+
+    /**
+     * What the bridge's ongoing notification shows. While the agent works it carries the step list of the
+     * task card; [total] is 0 when there is nothing to count. With previews off the step texts stay out.
+     */
+    data class BridgeNotice(val title: String, val text: String, val done: Int, val total: Int, val steps: List<NoticeStep>, val more: String)
+
+    const val NOTICE_STEPS = 6
+
+    fun bridgeNotice(presence: Presence, tasks: List<AgentTask>, message: String, previews: Boolean): BridgeNotice {
+        if (presence != Presence.WORKING) return BridgeNotice("Blossom Bridge", "Secure chat bridge is running", 0, 0, emptyList(), "")
+        val done = tasks.count { it.state == "done" }
+        val count = if (tasks.isEmpty()) "" else "$done of ${tasks.size} done"
+        if (!previews) return BridgeNotice("Agent working", count.ifEmpty { "Open the chat to see the steps" }, done, tasks.size, emptyList(), "")
+        val headline = taskHeadline(tasks, message)
+        val text = listOf(count, headline.detail).filter { it.isNotEmpty() }.joinToString(" · ")
+        // A notification has room for a handful of lines: keep the step in progress in view, one finished step above it.
+        val current = tasks.indexOfFirst { it.state != "done" }.let { if (it < 0) tasks.size - 1 else it }
+        val from = (current - 1).coerceIn(0, (tasks.size - NOTICE_STEPS).coerceAtLeast(0))
+        val shown = tasks.drop(from).take(NOTICE_STEPS)
+        val hidden = tasks.size - shown.size
+        return BridgeNotice(
+            headline.title, text.ifEmpty { "Agent working" }, done, tasks.size,
+            shown.map { NoticeStep(it.text, it.state) }, if (hidden > 0) "$hidden more in the chat" else "",
+        )
     }
 
     /** Long replies start folded so one answer never buries the rest of the chat. */

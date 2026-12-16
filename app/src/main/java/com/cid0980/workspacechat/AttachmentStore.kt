@@ -22,10 +22,11 @@ class AttachmentStore(private val context: Context) {
         candidate
     }
 
-    fun save(uri: Uri, id: Long): JSONObject {
+    /** [unnamed] is the name used when the source does not give one, as a pasted picture often does not. */
+    fun save(uri: Uri, id: Long, unnamed: String = "attachment"): JSONObject {
         require(id > 0)
         val resolver = context.contentResolver
-        var name = "attachment"
+        var name = unnamed
         resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
             if (cursor.moveToFirst()) {
                 name = cursor.getString(0)?.take(120) ?: name

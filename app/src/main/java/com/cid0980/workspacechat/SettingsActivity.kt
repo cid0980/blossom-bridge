@@ -4,7 +4,15 @@ import android.app.*
 import android.content.*
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.content.res.ColorStateList
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
+import android.graphics.drawable.RippleDrawable
+import android.os.Handler
+import android.os.Looper
+import android.text.TextUtils
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -18,92 +26,212 @@ import java.security.SecureRandom
 import java.util.Locale
 import android.util.Base64
 
+/**
+ * Settings in the Blossom look. The rows of a section share one rounded container with thin lines between
+ * them, and the right edge of a row says what a tap does: a switch, a copy mark, or an arrow to more.
+ */
 class SettingsActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("settings", MODE_PRIVATE) }
     private val dark get() = prefs.getBoolean("dark", false)
     private val palette get() = Palette(dark)
     private val bg get() = palette.canvas
-    private val surface get() = palette.surface
     private val ink get() = palette.ink
     private val muted get() = palette.muted
-    private fun card(color:Int,radius:Int) = android.graphics.drawable.GradientDrawable().apply {
-        setColor(color);cornerRadius=dp(radius).toFloat();setStroke(dp(1),palette.line)
-    }
+    private val groupFill get() = if (dark) Color.rgb(38, 29, 32) else Color.WHITE
+    private val hairline get() = if (dark) Color.argb(15, 255, 255, 255) else Color.argb(16, 58, 43, 48)
+    private val switchOff get() = if (dark) Color.rgb(78, 62, 68) else Color.rgb(228, 208, 214)
+    private val handler = Handler(Looper.getMainLooper())
+    private var scroll: ScrollView? = null
     private lateinit var column: LinearLayout
+    private var group: LinearLayout? = null
+    private var statusBadge: LinearLayout? = null
+    private var statusWord: TextView? = null
+    private var statusDot: View? = null
+    private var statusDetail: TextView? = null
+    private var statusKey = ""
+
+    /** One row: its box, both text lines, and the slot at the right edge. */
+    private class Line(val box: LinearLayout, val title: TextView, val detail: TextView, val end: FrameLayout)
+
+    private companion object {
+        const val COPIED_MS = 1800L
+        /** Title of the one row that takes something away. */
+        val CORAL = Color.rgb(229, 115, 115)
+    }
+
     private fun dp(n:Int) = (resources.displayMetrics.density*n+.5f).toInt()
+    private fun fill(color: Int, radius: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(radius).toFloat() }
+    private fun tint(color: Int, alpha: Int) = Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
     private fun text(s:String,size:Float=15f,color:Int=ink,bold:Boolean=false)=TextView(this).apply {
         this.text=s;textSize=size;setTextColor(color);if(bold)typeface=Typeface.DEFAULT_BOLD
-        setPadding(0,dp(4),0,dp(4))
     }
-    private fun section(title:String,info:String) {
-        column.addView(text(title,18f,ink,true).apply { setPadding(0,dp(24),0,dp(5)) })
-        column.addView(text(info,13f,muted))
+    private fun glyph(kind: IconDrawable.Kind, color: Int) = ImageView(this).apply {
+        setImageDrawable(IconDrawable(kind, color, dp(2).toFloat()))
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        layoutParams = FrameLayout.LayoutParams(dp(28), dp(28))
     }
-    private fun action(title:String,detail:String,run:()->Unit) {
-        val box=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL;background=card(surface,14)
-            setPadding(dp(14),dp(10),dp(14),dp(10));setOnClickListener {run()} }
-        box.addView(text(title,15f,ink,true));box.addView(text(detail,12f,muted))
-        column.addView(box,LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(8) })
+    /** A dot with a soft halo of its own colour. */
+    private fun glow(color: Int): LayerDrawable {
+        val oval = { c: Int -> GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(c) } }
+        return LayerDrawable(arrayOf(oval(tint(color, 70)), oval(color))).apply { val ring = dp(3); setLayerInset(1, ring, ring, ring, ring) }
     }
+
+    private fun section(title: String) {
+        column.addView(text(title, 13f, palette.accent, true).apply { letterSpacing = .03f; setPadding(dp(4), dp(18), dp(4), dp(7)) })
+        group = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = fill(groupFill, 16); clipToOutline = true }
+        column.addView(group, LinearLayout.LayoutParams(-1, -2))
+    }
+    /** The explanation of a section sits under its container, small and quiet. */
+    private fun caption(info: String) {
+        column.addView(text(info, 12f, muted).apply { setLineSpacing(0f, 1.1f); setPadding(dp(4), dp(7), dp(4), 0) })
+    }
+    private fun line(title: String, detail: String, end: View?, run: (() -> Unit)?): Line {
+        val parent = group!!
+        if (parent.childCount > 0) {
+            parent.addView(View(this).apply { setBackgroundColor(hairline) }, LinearLayout.LayoutParams(-1, dp(1)).apply { marginStart = dp(16) })
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(if (detail.isEmpty()) 52 else 60); setPadding(dp(16), dp(9), dp(12), dp(9))
+        }
+        if (run != null) {
+            box.background = RippleDrawable(ColorStateList.valueOf(tint(palette.accent, 44)), null, ColorDrawable(Color.WHITE))
+            box.setOnClickListener { run() }
+        }
+        val words = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val head = text(title, 15f, ink, true)
+        val sub = text(detail, 12.5f, muted).apply { setPadding(0, dp(2), 0, 0); visibility = if (detail.isEmpty()) View.GONE else View.VISIBLE }
+        words.addView(head); words.addView(sub)
+        box.addView(words, LinearLayout.LayoutParams(0, -2, 1f))
+        val slot = FrameLayout(this)
+        if (end != null) slot.addView(end)
+        box.addView(slot, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(10) })
+        parent.addView(box, LinearLayout.LayoutParams(-1, -2))
+        return Line(box, head, sub, slot)
+    }
+    /** A row that opens something: a picker, a dialog, a check. */
+    private fun open(title: String, detail: String, run: () -> Unit) = line(title, detail, glyph(IconDrawable.Kind.NEXT, muted), run)
+
+    /** A row with a switch. [changed] runs after the new value is saved. */
+    private fun toggle(title: String, key: String, fallback: Boolean, detail: (Boolean) -> String, changed: () -> Unit = {}) {
+        val on = prefs.getBoolean(key, fallback)
+        val switch = PillSwitch(this, on, palette.send, switchOff).apply { layoutParams = FrameLayout.LayoutParams(dp(46), dp(28)) }
+        lateinit var row: Line
+        row = line(title, detail(on), switch) {
+            val value = !switch.on
+            prefs.edit().putBoolean(key, value).apply()
+            switch.flip(value)
+            row.detail.text = detail(value)
+            row.box.stateDescription = if (value) "On" else "Off"
+            changed()
+        }
+        row.box.stateDescription = if (on) "On" else "Off"
+    }
+
+    /** A row that copies something. It says "Copied" for a moment, then goes back to what it said before. */
+    private fun copyLine(title: String, detail: String, label: String, value: () -> String?) {
+        lateinit var row: Line
+        row = line(title, detail, glyph(IconDrawable.Kind.COPY, muted)) {
+            val copied = value() ?: return@line
+            val clip = ClipData.newPlainText(label, copied)
+            // Keeps the token out of the clipboard preview Android shows after a copy.
+            clip.description.extras = android.os.PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+            (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(clip)
+            row.detail.text = "Copied · clear the clipboard after pasting"
+            row.detail.setTextColor(palette.accent)
+            row.end.removeAllViews(); row.end.addView(glyph(IconDrawable.Kind.CHECK, palette.accent))
+            handler.removeCallbacksAndMessages(row)
+            handler.postDelayed({
+                row.detail.text = detail; row.detail.setTextColor(muted)
+                row.end.removeAllViews(); row.end.addView(glyph(IconDrawable.Kind.COPY, muted))
+            }, row, COPIED_MS)
+        }
+    }
+
     private fun notice(message:String) = Toast.makeText(this,message,Toast.LENGTH_LONG).show()
     override fun onCreate(savedInstanceState:Bundle?) { super.onCreate(savedInstanceState);showSettings() }
+
+    private val statusTick = object : Runnable {
+        override fun run() { refreshStatus(); handler.postDelayed(this, 1000) }
+    }
+    override fun onResume() { super.onResume(); handler.removeCallbacks(statusTick); handler.post(statusTick) }
+    override fun onPause() { handler.removeCallbacks(statusTick); super.onPause() }
+    override fun onDestroy() { handler.removeCallbacksAndMessages(null); super.onDestroy() }
+
+    /** The status row is read-only; it follows the bridge while this screen is open. */
+    private fun refreshStatus() {
+        val url = ChatService.url
+        val state = ChatService.state
+        val key = "$url|$state"
+        if (key == statusKey) return
+        statusKey = key
+        val (word, color) = when {
+            url != null -> "Connected" to palette.online
+            state == "Stopped" -> "Stopped" to muted
+            else -> "Connecting" to palette.away
+        }
+        statusWord?.apply { text = word; setTextColor(color) }
+        statusDot?.background = glow(color)
+        statusBadge?.background = fill(tint(color, 36), 12)
+        // A long address is cut in the middle, so its start and its end stay readable on one line.
+        statusDetail?.apply { text = url ?: state; ellipsize = if (url != null) TextUtils.TruncateAt.MIDDLE else TextUtils.TruncateAt.END }
+    }
+
     private fun showSettings() {
+        val keepScroll = scroll?.scrollY ?: 0
         window.statusBarColor=bg;window.navigationBarColor=bg
         window.decorView.systemUiVisibility=if(dark)0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
-        val scroll=ScrollView(this).apply { setBackgroundColor(bg) }
-        column=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL;setPadding(dp(18),dp(15),dp(18),dp(35)) }
-        scroll.addView(column);setContentView(scroll)
-        column.addView(text("‹  Settings",24f,ink,true).apply { typeface=Typeface.create(Typeface.SERIF,Typeface.BOLD);setOnClickListener {finish()} })
+        val list=ScrollView(this).apply { setBackgroundColor(bg) }
+        scroll=list
+        column=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL;setPadding(dp(16),dp(12),dp(16),dp(35)) }
+        list.addView(column);setContentView(list)
+        column.addView(text("‹  Settings",24f,ink,true).apply {
+            typeface=Typeface.create(Typeface.SERIF,Typeface.BOLD);setPadding(dp(2),dp(2),0,dp(2));contentDescription="Back to the chat";setOnClickListener {finish()}
+        })
         column.addView(ImageView(this).apply {
             setImageResource(R.drawable.character_banner);scaleType=ImageView.ScaleType.CENTER_CROP
-            background=card(surface,18);clipToOutline=true
+            background=fill(groupFill,18);clipToOutline=true
             contentDescription="Your assistant writing notes under cherry blossoms"
-        },LinearLayout.LayoutParams(-1,dp(132)).apply { topMargin=dp(10) })
-        section("Appearance", "Blossom pink in light mode, deep plum in dark mode.")
-        action("Dark mode",if(dark)"On · tap to switch to light" else "Off · tap to switch to dark") {
-            prefs.edit().putBoolean("dark",!dark).apply();showSettings()
-        }
-        section("Notifications", "Shown when a reply arrives while the chat is not open.")
-        val previews = prefs.getBoolean("notify_preview", true)
-        action("Message previews", if (previews) "On · notifications show what the reply says" else "Off · notifications only say a reply arrived") {
-            prefs.edit().putBoolean("notify_preview", !previews).apply(); showSettings()
-        }
-        section("Connection", "Your phone hosts this bridge. Share these details only with an agent you trust.")
-        action("Copy connection details", "Copy HTTPS URL and token together") {
+        },LinearLayout.LayoutParams(-1,dp(120)).apply { topMargin=dp(8) })
+
+        section("Appearance")
+        toggle("Dark mode", "dark", false, { "" }) { showSettings() }
+        caption("Blossom pink in light mode, deep plum in dark mode.")
+
+        section("Notifications")
+        toggle("Message previews", "notify_preview", true, { if (it) "Notifications show what the reply says" else "Notifications only say a reply arrived" })
+        caption("Shown when a reply arrives while the chat is not open.")
+
+        section("Connection")
+        val badge = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(6), dp(3), dp(10), dp(3)) }
+        val dot = View(this)
+        val word = text("", 12f, muted, true)
+        badge.addView(dot, LinearLayout.LayoutParams(dp(13), dp(13)).apply { marginEnd = dp(4) })
+        badge.addView(word)
+        val status = line("Bridge status", "…", badge, null)
+        status.detail.apply { setSingleLine(true); ellipsize = TextUtils.TruncateAt.MIDDLE }
+        statusBadge = badge; statusDot = dot; statusWord = word; statusDetail = status.detail; statusKey = ""
+        refreshStatus()
+        copyLine("Copy connection details", "The HTTPS address and the token together", "Blossom Bridge connection") {
             val url=ChatService.url
             val token=prefs.getString("token",null)
-            if(url==null || token==null) { notice("Bridge not connected yet");return@action }
-            val value="URL: $url\nToken: $token"
-            (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager)
-                .setPrimaryClip(ClipData.newPlainText("Blossom Bridge connection",value))
-            notice("Connection copied. Clear clipboard after sharing.")
+            if(url==null || token==null) { notice("Bridge not connected yet"); null } else "URL: $url\nToken: $token"
         }
-        action("Copy prompt for a new Arena chat", "Includes project handoff, current URL and token") {
+        copyLine("Copy prompt for a new Arena chat", "Project handoff, current address and token", "Blossom Bridge new Arena prompt") {
             val url = ChatService.url
             val token = prefs.getString("token", null)
             if (url.isNullOrBlank() || token.isNullOrBlank()) {
                 notice("Wait for a connected tunnel, then copy the prompt")
-                return@action
-            }
-            val prompt = """Read the Blossom Bridge project handoff first:
+                null
+            } else """Read the Blossom Bridge project handoff first:
 https://github.com/cid0980/workspace-live-chat/blob/main/AGENTS.md
 
 This is my current phone chat connection. Use it to check /health and /chat/unread, read and acknowledge my messages, and reply in the app during this Arena turn. Do not put the token in Git or a URL. If the tunnel is unavailable, tell me rather than claiming delivery.
 
 URL: $url
 Token: $token""".trimIndent()
-            (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager)
-                .setPrimaryClip(ClipData.newPlainText("Blossom Bridge new Arena prompt", prompt))
-            notice("Prompt copied. It contains your private token; clear the clipboard after pasting.")
         }
-        action("Bridge status",  "${ChatService.state} · ${ChatService.url ?: "Waiting for tunnel"}") {
-            AlertDialog.Builder(this).setItems(arrayOf("Start bridge", "Stop bridge")) { _,choice ->
-                if(choice==0)startForegroundService(Intent(this,ChatService::class.java))
-                else stopService(Intent(this,ChatService::class.java))
-                showSettings()
-            }.show()
-        }
-        action("Cloudflare diagnostics", "Phone-side diagnosis, recent tunnel logs, and copy report") {
+        open("Cloudflare diagnostics", "Phone-side diagnosis and recent tunnel logs") {
             val report = TunnelDiagnosticReport.build(
                 ChatService.state,
                 ChatService.url,
@@ -120,7 +248,13 @@ Token: $token""".trimIndent()
                 }
                 .show()
         }
-        action("Rotate access token", "Replaces the token without restarting the tunnel") {
+        open("Start or stop the bridge", "A restarted bridge gets a new address") {
+            AlertDialog.Builder(this).setItems(arrayOf("Start bridge", "Stop bridge")) { _,choice ->
+                if(choice==0)startForegroundService(Intent(this,ChatService::class.java))
+                else stopService(Intent(this,ChatService::class.java))
+            }.show()
+        }
+        open("Rotate access token", "Replaces the token without restarting the tunnel") {
             AlertDialog.Builder(this).setTitle("Rotate token?")
                 .setMessage("The old token will stop working immediately. The current tunnel URL should remain the same; share the new token privately.")
                 .setNegativeButton("Cancel",null).setPositiveButton("Rotate") { _,_->
@@ -132,25 +266,40 @@ Token: $token""".trimIndent()
                     }
                     try {
                         startForegroundService(Intent(this,ChatService::class.java).setAction("rotate_token"))
-                        showSettings()
+                        notice("Token rotated. Copy the new connection for your agent.")
                     } catch (e: Exception) {
                         notice("Token saved, but the bridge could not apply it: ${e.message}")
                     }
                 }.show()
         }
-        section("File access", "Only a folder you select in Android's picker. No whole-device storage permission.")
-        action("Selected folder", FileStore(this).folderName()) { selectFolder() }
-        action("Revoke folder access", "Stop remote file reads and writes") {FileStore(this).revoke();showSettings()}
-        section("Chat attachments", "Remove saved files explicitly when you no longer need them.")
+        caption("Your phone hosts this bridge. Share these details only with an agent you trust.")
+
+        section("File access")
+        val files = FileStore(this)
+        val shared = files.enabled()
+        open("Selected folder", files.folderName()) { selectFolder() }
+        // Nothing to take away until a folder is shared: the row is dimmed and does nothing.
+        val revoke = line("Revoke folder access", if (shared) "Stop remote file reads and writes" else "No folder is shared", null,
+            if (shared) { { FileStore(this).revoke(); showSettings() } } else null)
+        if (shared) revoke.title.setTextColor(CORAL) else { revoke.box.alpha = .4f; revoke.box.isEnabled = false }
+        caption("Only a folder you select in Android's picker. No whole-device storage permission.")
+
+        section("Chat attachments")
         val attachmentStore = AttachmentStore(this)
-        action("Manage saved attachments", "${attachmentStore.listSaved().size} files · ${formatBytes(attachmentStore.storageUsageBytes())} of 100 MB") {
+        open("Manage saved attachments", "${attachmentStore.listSaved().size} files · ${formatBytes(attachmentStore.storageUsageBytes())} of 100 MB") {
             manageAttachments()
         }
-        section("App updates", "Download the signed release and confirm installation on this phone.")
-        action("Check for update", "Android will ask before installing; no silent updates") {checkUpdate()}
-        section("About", "Chat bridge only · no Accessibility, overlay, camera, SMS, or broad storage control.")
+        caption("Remove saved files explicitly when you no longer need them.")
+
+        section("App updates")
+        open("Check for update", "Android asks before anything is installed") {checkUpdate()}
+        caption("Download the signed release and confirm installation on this phone.")
+
         val version=packageManager.getPackageInfo(packageName,0)
-        column.addView(text("Blossom Bridge · v${version.versionName} (${version.longVersionCode})\nDeveloper: cid0980\nSource: github.com/cid0980/workspace-live-chat",13f,muted))
+        column.addView(text("Blossom Bridge · v${version.versionName} (${version.longVersionCode})\nDeveloper: cid0980\nSource: github.com/cid0980/workspace-live-chat\nChat bridge only · no Accessibility, overlay, camera, SMS, or broad storage control.",12f,muted).apply {
+            setLineSpacing(0f,1.15f);setPadding(dp(4),dp(22),dp(4),0)
+        })
+        if (keepScroll > 0) list.post { list.scrollTo(0, keepScroll) }
     }
     private fun formatBytes(bytes: Long): String = if (bytes < 1_000_000L) "$bytes B"
         else String.format(Locale.getDefault(), "%.1f MB", bytes / 1_000_000.0)
