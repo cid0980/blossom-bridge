@@ -171,4 +171,52 @@ class ChatServerTest {
         /** A 40 by 30 pixel rose rectangle. */
         const val TINY_PNG = "iVBORw0KGgoAAAANSUhEUgAAACgAAAAeAQMAAABkE86eAAAAA1BMVEXZaoxePn9DAAAADElEQVQI12NgGHoAAAC0AAFecZC/AAAAAElFTkSuQmCC"
     }
+
+    @Test
+    fun aCorrectedMessageReachesAnAgentThatIsListening() {
+        val first = inbox.add("user", "Delete the fisrt one").getLong("id")
+        val newest = inbox.add("user", "Thanks").getLong("id")
+        post("/chat/ack", JSONObject().put("ids", JSONArray().put(first).put(newest)))
+        assertEquals(0, post("/chat/listen", JSONObject().put("after", newest).put("timeout_ms", 0)).body.getJSONArray("messages").length())
+
+        inbox.edit(first, "Delete the first one")
+
+        val heard = post("/chat/listen", JSONObject().put("after", newest).put("timeout_ms", 0)).body.getJSONArray("messages")
+        assertEquals(1, heard.length())
+        assertEquals("Delete the first one", heard.getJSONObject(0).getString("text"))
+        assertTrue(heard.getJSONObject(0).getBoolean("read_before_edit"))
+        assertTrue(heard.getJSONObject(0).getLong("edited_ms") > 0)
+        assertEquals(1, get("/chat/unread").body.getJSONArray("messages").length())
+    }
+
+    @Test
+    fun theStepClockStartsAgainOnlyWhenTheAgentMovesOn() {
+        fun status(active: String, message: String = "Working") = post("/agent/status", JSONObject().put("state", "working").put("message", message)
+            .put("tasks", JSONArray().put(JSONObject().put("text", "Read").put("state", "done")).put(JSONObject().put("text", active).put("state", "active"))))
+        ChatService.agentState = "idle"; ChatService.agentTasks = emptyList(); ChatService.agentMessage = ""; ChatService.agentStepMs = 0L
+        try {
+            assertEquals(200, status("Build").code)
+            val started = ChatService.agentStepMs
+            assertTrue(started > 0)
+            Thread.sleep(15)
+            // The same step with another note is still the same step.
+            status("Build", "Compiling")
+            assertEquals(started, ChatService.agentStepMs)
+            status("Publish")
+            assertTrue(ChatService.agentStepMs > started)
+        } finally {
+            ChatService.agentState = "idle"; ChatService.agentTasks = emptyList(); ChatService.agentMessage = ""; ChatService.agentStepMs = 0L
+        }
+    }
+
+    @Test
+    fun aRequestWithoutTheTokenIsNotAnAgent() {
+        // The bridge's own address check arrives like this; it must not look like an agent at work.
+        ChatService.lastAgentSeenMs = 0L
+        val connection = URL("http://127.0.0.1:8765/health").openConnection() as HttpURLConnection
+        val code = connection.responseCode
+        val body = connection.errorStream.bufferedReader().use { it.readText() }
+        assertTrue(AddressCheck.isBridgeAnswer(code, body))
+        assertEquals(0L, ChatService.lastAgentSeenMs)
+    }
 }

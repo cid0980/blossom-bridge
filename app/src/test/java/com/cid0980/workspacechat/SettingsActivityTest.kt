@@ -81,6 +81,14 @@ class SettingsActivityTest {
         assertEquals("Off", row.stateDescription)
         assertNotNull(text(root, "Notifications only say a reply arrived"))
 
+        // Replies are plain text on the page until bubbles are asked for.
+        val bubbles = rowOf(root, "Replies in bubbles")
+        assertEquals("Off", bubbles.stateDescription)
+        assertNotNull(text(root, "Replies are plain text on the page"))
+        bubbles.performClick()
+        assertTrue(prefs.getBoolean(ChatUi.KEY_REPLY_BUBBLES, false))
+        assertNotNull(text(root, "Replies sit in bubbles beside the portrait"))
+
         // Dark mode redraws the screen in the other palette and stays a switch.
         rowOf(root, "Dark mode").performClick()
         shadowOf(Looper.getMainLooper()).idle()
@@ -185,5 +193,37 @@ class SettingsActivityTest {
         assertFalse(row.isClickable)
         assertEquals(.4f, row.alpha, .001f)
         assertNotNull(text(root, "No folder selected"))
+    }
+
+    @Test
+    fun connectionSaysWhatTheAddressCheckFoundAndHowThePhoneStaysAwake() {
+        ChatService.addressCheck = "Answered in 23 ms"
+        try {
+            val root = open()
+            val shown = texts(root)
+
+            assertTrue(shown.toString(), shown.indexOf("Address check") == shown.indexOf("Bridge status") + 2 + 1)
+            assertNotNull(text(root, "Answered in 23 ms"))
+            assertFalse(rowOf(root, "Address check").isClickable)
+
+            // On unless you switch it off; the choice is saved for the bridge to read.
+            val awake = rowOf(root, "Keep the phone awake")
+            assertEquals("On", awake.stateDescription)
+            assertNotNull(text(root, "The bridge stays reachable with the screen off"))
+            ChatService.state = "Stopped"
+            awake.performClick()
+            assertFalse(prefs.getBoolean(ChatService.KEY_STAY_AWAKE, true))
+            assertNotNull(text(root, "The tunnel can drop while the phone sleeps"))
+
+            // Android decides about the battery on its own dialog; the row opens it.
+            assertNotNull(text(root, "Restricted: Android may pause the bridge while the phone rests"))
+            rowOf(root, "Battery use").performClick()
+            val asked = shadowOf(app).nextStartedActivity
+            assertEquals(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, asked.action)
+            assertEquals("package:${app.packageName}", asked.dataString)
+        } finally {
+            ChatService.addressCheck = "Not checked yet"
+            ChatService.state = "Tunnel connected"
+        }
     }
 }

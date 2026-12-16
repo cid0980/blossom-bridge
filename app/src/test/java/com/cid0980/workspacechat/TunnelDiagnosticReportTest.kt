@@ -37,4 +37,16 @@ class TunnelDiagnosticReportTest {
         assertTrue(report.contains("Treat that event as historical"))
         assertTrue(report.contains("Current Quick Tunnel URL: not available"))
     }
+
+    @Test
+    fun saysWhatTheBridgesOwnRequestFound() {
+        val answered = TunnelDiagnosticReport.build("Tunnel connected", "https://current-name.trycloudflare.com", "Registered tunnel connection", "Answered in 231 ms")
+        assertTrue(answered.contains("Public address check: Answered in 231 ms"))
+        assertTrue(answered.contains("got its own answer back"))
+        assertFalse(answered.contains("does not prove an external /health request"))
+
+        val waiting = TunnelDiagnosticReport.build("Waiting for Cloudflare to publish the new address (4 min)", null, "Registered tunnel connection", "Waiting for Cloudflare to publish it (4 min)")
+        assertTrue(waiting.contains("Public address check: Waiting for Cloudflare to publish it (4 min)"))
+        assertTrue(waiting.contains("Current Quick Tunnel URL: not available"))
+    }
 }

@@ -20,9 +20,14 @@ class ChatService : Service() {
         @Volatile var agentState = "idle"
         @Volatile var agentMessage = ""
         @Volatile var agentTasks: List<AgentTask> = emptyList()
+        /** When the agent last moved to another step, so the task card can say how long this one has been running. */
+        @Volatile var agentStepMs = 0L
         /** Time of the last authenticated agent request; 0 until one arrives after the service starts. */
         @Volatile var lastAgentSeenMs = 0L
         @Volatile var tunnelDiagnostics = "No Cloudflare diagnostics yet"
+        /** What the last request to the bridge's own public address found. */
+        @Volatile var addressCheck = "Not checked yet"
+        const val KEY_STAY_AWAKE = "stay_awake"
         const val PORT = 8765
         private const val AUTO_FALLBACK_AFTER = 2
         private const val EDGE_GRACE_MS = 30_000L
@@ -202,11 +207,29 @@ class ChatService : Service() {
     @Volatile private var tunnelNetwork: Network? = null
     @Volatile private var tunnelDnsServers = ""
     private val diagnosticLock = Any()
+    /** The address of the running tunnel and what its checks have said. Null while no tunnel is registered. */
+    @Volatile private var watch: AddressWatch? = null
+    @Volatile private var checker: Thread? = null
+    private val checkLock = Object()
+    private var checkSoon = false
+    private var wakeLock: PowerManager.WakeLock? = null
     private val networkRestartHandler = Handler(Looper.getMainLooper())
     private val networkRestart = Runnable {
-        if (active) {
+        val current = watch
+        if (!active) {
+            // Stopped in the meantime.
+        } else if (current == null || !current.confirmed) {
+            // No address is in use yet, so nothing is lost by starting over on the new network.
             state = "Network changed; restarting Cloudflare tunnel"
             tunnel?.destroyForcibly()
+        } else {
+            // A tunnel reconnects by itself and keeps its address. It is only replaced when it stays unreachable.
+            recordTunnelDiagnostic("Network changed; checking whether the address still answers")
+            current.networkChanged(System.currentTimeMillis())
+            val manager = getSystemService(ConnectivityManager::class.java)
+            tunnelNetwork = manager?.activeNetwork
+            tunnelDnsServers = androidDnsServers()
+            checkNow()
         }
     }
     /** Presence fades with time and the tunnel comes and goes, so the home screen widget is checked once a minute. */
@@ -253,6 +276,93 @@ class ChatService : Service() {
         networkRestartHandler.postDelayed(networkRestart, 750L)
     }
 
+    private fun checkNow() = synchronized(checkLock) { checkSoon = true; checkLock.notifyAll() }
+
+    /** True when Android says the current network reaches the internet. */
+    private fun networkWorks(): Boolean = try {
+        val manager = getSystemService(ConnectivityManager::class.java)
+        val capabilities = manager?.getNetworkCapabilities(manager.activeNetwork)
+        capabilities != null && capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    } catch (_: Exception) {
+        true
+    }
+
+    /** Holds the processor awake while the bridge runs; a sleeping phone lets the tunnel drop. */
+    private fun applyWakeLock() {
+        val wanted = active && getSharedPreferences("settings", MODE_PRIVATE).getBoolean(KEY_STAY_AWAKE, true)
+        val held = wakeLock?.isHeld == true
+        if (wanted && !held) {
+            runCatching {
+                val power = getSystemService(PowerManager::class.java) ?: return
+                wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "BlossomBridge::Tunnel").apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }
+        } else if (!wanted && held) {
+            runCatching { wakeLock?.release() }
+            wakeLock = null
+        }
+    }
+
+    /**
+     * Asks for the bridge's own public address: often while it is new, once a minute after that. The address
+     * is shown when it answers, taken away while it does not, and the tunnel is replaced when it stays dead.
+     */
+    private fun checkLoop() {
+        while (active) {
+            val waiting = watch
+            val pause = waiting?.nextDelayMs(System.currentTimeMillis()) ?: 5_000L
+            try {
+                synchronized(checkLock) {
+                    if (!checkSoon) checkLock.wait(pause)
+                    checkSoon = false
+                }
+            } catch (_: InterruptedException) {
+                break
+            }
+            val current = watch
+            if (!active || current == null) continue
+            val heard = lastAgentSeenMs
+            val before = System.currentTimeMillis()
+            val result = when {
+                // Every agent request comes through this address, so a recent one already is the answer.
+                current.confirmed && heard > current.startedMs && before - heard < AddressWatch.AGENT_PROOF_MS ->
+                    AddressCheck.Result(AddressCheck.Outcome.ANSWERED)
+                !networkWorks() -> AddressCheck.Result(AddressCheck.Outcome.NO_NETWORK)
+                else -> AddressCheck.probe(current.address)
+            }
+            // The tunnel may have been replaced while the request was under way.
+            if (!active || watch !== current) continue
+            val now = System.currentTimeMillis()
+            val heardMeanwhile = lastAgentSeenMs > before
+            val settled = if (heardMeanwhile && result.outcome != AddressCheck.Outcome.ANSWERED) AddressCheck.Result(AddressCheck.Outcome.ANSWERED) else result
+            when (current.record(now, settled)) {
+                AddressWatch.Action.SHOW -> {
+                    url = current.address
+                    state = "Tunnel connected"
+                    recordTunnelDiagnostic(if (current.confirmed) "Public address answered; it is shown now" else "Public address shown without a check from this phone")
+                    StatusWidget.refresh(this)
+                }
+                AddressWatch.Action.HIDE -> {
+                    url = null
+                    state = "The address stopped answering; waiting for the tunnel to reconnect"
+                    recordTunnelDiagnostic("Public address check failed twice (${settled.detail})")
+                    StatusWidget.refresh(this)
+                }
+                AddressWatch.Action.RESTART -> {
+                    url = null
+                    state = "The address stayed unreachable; starting a new tunnel"
+                    recordTunnelDiagnostic("Public address check failed for too long (${settled.detail}); restarting the tunnel")
+                    watch = null
+                    tunnel?.destroyForcibly()
+                }
+                AddressWatch.Action.NONE -> if (!current.shown && !current.confirmed) state = current.waitingState(now)
+            }
+            addressCheck = if (settled.outcome == AddressCheck.Outcome.NO_NETWORK) "No working network on the phone" else current.words(now)
+        }
+    }
+
     private fun recordTunnelDiagnostic(line: String) {
         val relevant = listOf("ERR", "WARN", "error", "failed", "lookup", "DNS", "resolve", "timeout", "refused", "Registered tunnel connection", "Quick Tunnel")
             .any { line.contains(it, ignoreCase = true) }
@@ -269,6 +379,11 @@ class ChatService : Service() {
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "stop") { stopSelf(); return START_NOT_STICKY }
+        if (intent?.action == "stay_awake") {
+            applyWakeLock()
+            if (!active) stopSelf()
+            return if (active) START_STICKY else START_NOT_STICKY
+        }
         val prefs = getSharedPreferences("settings", MODE_PRIVATE)
         if (intent?.action == "rotate_token") {
             val updatedToken = prefs.getString("token", null)
@@ -296,6 +411,8 @@ class ChatService : Service() {
             server = ChatServer(sharedInbox(this), token, FileStore(this)).also { it.start(30000, false) }
             state = "HTTP ready; starting tunnel"
             worker = Thread { tunnelLoop() }.also { it.start() }
+            checker = Thread({ checkLoop() }, "address-check").apply { isDaemon = true; start() }
+            applyWakeLock()
             networkRestartHandler.post(widgetRefresh)
         } catch (e: Exception) { state = "Server failed: ${e.javaClass.simpleName}"; stopSelf() }
         return START_STICKY
@@ -400,11 +517,15 @@ class ChatService : Service() {
                         if (line.contains("Registered tunnel connection", ignoreCase = true)) {
                             edgeRegistered.set(true)
                         }
-                        if (edgeRegistered.get() && candidate != null) {
-                            val connected = url == null
-                            url = candidate
-                            state = "Tunnel connected"
-                            if (connected) StatusWidget.refresh(this)
+                        val registered = candidate
+                        if (edgeRegistered.get() && registered != null) {
+                            // Registered is not reachable yet: the address is shown once it answers a request of our own.
+                            if (watch?.address != registered) {
+                                watch = AddressWatch(registered, System.currentTimeMillis())
+                                addressCheck = "Not checked yet"
+                                state = "Checking the new address"
+                                checkNow()
+                            }
                         } else if (isNonFatalIcmpWarning(line)) {
                             // Android blocks this optional ICMP proxy check; the tunnel can still connect.
                         } else if (line.contains("ERR", ignoreCase = true) && !edgeRegistered.get()) {
@@ -439,6 +560,7 @@ class ChatService : Service() {
                     tunnelDnsServers = ""
                 }
             }
+            watch = null
             url = null
             if (active) try { Thread.sleep(RETRY_DELAY_MS) } catch (_: InterruptedException) { break }
         }
@@ -453,7 +575,11 @@ class ChatService : Service() {
         }
         tunnel?.destroyForcibly()
         worker?.interrupt()
+        checker?.interrupt()
+        applyWakeLock()
         server?.stop()
+        watch = null
+        addressCheck = "Not checked yet"
         url = null
         tunnelNetwork = null
         tunnelDnsServers = ""

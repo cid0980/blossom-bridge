@@ -112,4 +112,60 @@ class InboxTest {
         val answer = inbox.add("user", "Nice chart", replyTo = picture.getLong("id"))
         assertEquals("Picture", answer.getJSONObject("reply_to").getString("text"))
     }
+
+    @Test
+    fun anEditedMessageIsUnreadAgainAndKeepsNoCopyOfTheOldWords() {
+        val inbox = Inbox(app)
+        val sent = inbox.add("user", "Delete the fisrt one").getLong("id")
+        val later = inbox.add("user", "And tell me when done").getLong("id")
+        val answer = inbox.add("agent", "On it", replyTo = sent)
+        inbox.ack(setOf(sent, later))
+        assertEquals(0, inbox.pending())
+
+        val edited = inbox.edit(sent, "  Delete the first one ")
+
+        assertEquals("Delete the first one", edited.getString("text"))
+        assertTrue(edited.getLong("edited_ms") > 0)
+        assertTrue(edited.getBoolean("read_before_edit"))
+        assertFalse(edited.getBoolean("acknowledged"))
+        // The agent gets it again, even when it only listens for messages after the newest one.
+        assertEquals(1, inbox.pending())
+        assertEquals(sent, inbox.messages(after = 99L, unreadOnly = true).getJSONObject(0).getLong("id"))
+        assertEquals(0, inbox.messages(after = 99L).length())
+        val saved = Inbox(app).messages()
+        assertFalse(saved.toString().contains("fisrt"))
+        // The message that quoted it shows the corrected words.
+        assertEquals("Delete the first one", saved.getJSONObject(2).getJSONObject("reply_to").getString("text"))
+        assertEquals(answer.getLong("id"), saved.getJSONObject(2).getLong("id"))
+
+        inbox.ack(setOf(sent))
+        assertEquals(0, inbox.messages(after = 99L, unreadOnly = true).length())
+        // Saving the same words again changes nothing, so the agent is not asked to read it twice.
+        assertTrue(inbox.edit(sent, "Delete the first one").getBoolean("acknowledged"))
+        // A message the agent had not read yet is simply replaced.
+        val fresh = inbox.add("user", "Wiat").getLong("id")
+        assertFalse(inbox.edit(fresh, "Wait").has("read_before_edit"))
+    }
+
+    @Test
+    fun onlyYourOwnWordsCanBeEdited() {
+        val inbox = Inbox(app)
+        val reply = inbox.add("agent", "The build passed").getLong("id")
+        val file = inbox.add("user", "Attachment: photo.jpg (2048 bytes). Download with GET /attachments/read?id=7").getLong("id")
+        val outcome = inbox.add("user", "Deleted 3 files, 444 KB freed (delete request 1).", fixed = true).getLong("id")
+        val mine = inbox.add("user", "Thanks").getLong("id")
+
+        assertTrue(inbox.editable(mine))
+        assertFalse(inbox.editable(reply) || inbox.editable(file) || inbox.editable(outcome) || inbox.editable(999L))
+        listOf(reply, file, outcome).forEach { id ->
+            assertEquals("This message cannot be edited", assertThrows(IllegalArgumentException::class.java) { inbox.edit(id, "Changed") }.message)
+        }
+        assertEquals("This message is no longer in the chat", assertThrows(IllegalArgumentException::class.java) { inbox.edit(999L, "Changed") }.message)
+        assertThrows(IllegalArgumentException::class.java) { inbox.edit(mine, "   ") }
+        assertThrows(IllegalArgumentException::class.java) { inbox.edit(mine, "x".repeat(2001)) }
+        // Words cannot be turned into something that looks like a file.
+        assertThrows(IllegalArgumentException::class.java) { inbox.edit(mine, "Attachment: a.txt (1 bytes). Download with GET /attachments/read?id=1") }
+        assertEquals("Thanks", inbox.messages().getJSONObject(3).getString("text"))
+        assertFalse(inbox.messages().getJSONObject(3).has("edited_ms"))
+    }
 }

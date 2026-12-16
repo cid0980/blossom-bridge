@@ -49,7 +49,9 @@ class SettingsActivity : Activity() {
     private var statusDot: View? = null
     private var statusDetail: TextView? = null
     private var statusKey = ""
+    private var checkDetail: TextView? = null
     private var storageGranted = false
+    private var batteryFree = false
 
     /** One row: its box, both text lines, and the slot at the right edge. */
     private class Line(val box: LinearLayout, val title: TextView, val detail: TextView, val end: FrameLayout)
@@ -233,7 +235,7 @@ class SettingsActivity : Activity() {
     override fun onResume() {
         super.onResume()
         // Coming back from Android's permission screen: the rows should say what was granted there.
-        if (PhoneStorage.androidGranted() != storageGranted) showSettings()
+        if (PhoneStorage.androidGranted() != storageGranted || batteryUnrestricted() != batteryFree) showSettings()
         handler.removeCallbacks(statusTick); handler.post(statusTick)
     }
     override fun onPause() { handler.removeCallbacks(statusTick); super.onPause() }
@@ -243,9 +245,11 @@ class SettingsActivity : Activity() {
     private fun refreshStatus() {
         val url = ChatService.url
         val state = ChatService.state
-        val key = "$url|$state"
+        val check = ChatService.addressCheck
+        val key = "$url|$state|$check"
         if (key == statusKey) return
         statusKey = key
+        checkDetail?.text = if (state == "Stopped") "The bridge is stopped" else check
         val (word, color) = when {
             url != null -> "Connected" to palette.online
             state == "Stopped" -> "Stopped" to muted
@@ -277,7 +281,10 @@ class SettingsActivity : Activity() {
 
         section("Appearance")
         toggle("Dark mode", "dark", false, { "" }, changed = { showSettings() })
-        caption("Blossom pink in light mode, deep plum in dark mode.")
+        toggle("Replies in bubbles", ChatUi.KEY_REPLY_BUBBLES, false, {
+            if (it) "Replies sit in bubbles beside the portrait" else "Replies are plain text on the page"
+        })
+        caption("Blossom pink in light mode, deep plum in dark mode. Your own messages always sit in a bubble.")
 
         section("Notifications")
         toggle("Message previews", "notify_preview", true, { if (it) "Notifications show what the reply says" else "Notifications only say a reply arrived" })
@@ -292,6 +299,8 @@ class SettingsActivity : Activity() {
         val status = line("Bridge status", "…", badge, null)
         status.detail.apply { setSingleLine(true); ellipsize = TextUtils.TruncateAt.MIDDLE }
         statusBadge = badge; statusDot = dot; statusWord = word; statusDetail = status.detail; statusKey = ""
+        // The bridge asks for its own address once a minute; this row says what came back.
+        checkDetail = line("Address check", "…", null, null).detail
         refreshStatus()
         copyLine("Copy connection details", "The HTTPS address and the token together", "Blossom Bridge connection") {
             val url=ChatService.url
@@ -316,7 +325,8 @@ Token: $token""".trimIndent()
             val report = TunnelDiagnosticReport.build(
                 ChatService.state,
                 ChatService.url,
-                ChatService.tunnelDiagnostics
+                ChatService.tunnelDiagnostics,
+                ChatService.addressCheck,
             )
             sheet("Cloudflare diagnostics", report, cancel = "Close", confirm = "Copy report") {
                 (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager)
@@ -324,6 +334,14 @@ Token: $token""".trimIndent()
                 notice("Diagnostic report copied. It includes the current tunnel URL, but not your token.")
             }
         }
+        toggle("Keep the phone awake", ChatService.KEY_STAY_AWAKE, true, {
+            if (it) "The bridge stays reachable with the screen off" else "The tunnel can drop while the phone sleeps"
+        }, changed = {
+            if (ChatService.state != "Stopped") startService(Intent(this, ChatService::class.java).setAction("stay_awake"))
+        })
+        batteryFree = batteryUnrestricted()
+        open("Battery use", if (batteryFree) "Unrestricted: Android lets the bridge run all the time"
+            else "Restricted: Android may pause the bridge while the phone rests") { askAndroidForBattery() }
         open("Start or stop the bridge", "A restarted bridge gets a new address") {
             sheet("Bridge", picks = listOf(
                 Pick("Start bridge", "Connects and gets a new address") { startForegroundService(Intent(this, ChatService::class.java)) },
@@ -424,6 +442,20 @@ Token: $token""".trimIndent()
     }
 
     /** Android grants all files access only on its own screen; this opens it for this app. */
+    private fun batteryUnrestricted(): Boolean =
+        runCatching { getSystemService(android.os.PowerManager::class.java)?.isIgnoringBatteryOptimizations(packageName) == true }.getOrDefault(false)
+
+    /** Android decides this on its own screen; the row only opens it. */
+    private fun askAndroidForBattery() {
+        val ask = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:$packageName"))
+        val list = Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+        try {
+            startActivity(if (batteryFree) list else ask)
+        } catch (_: Exception) {
+            runCatching { startActivity(list) }.onFailure { notice("Open Android's battery settings for Blossom Bridge") }
+        }
+    }
+
     private fun askAndroidForAllFiles() {
         try {
             startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))

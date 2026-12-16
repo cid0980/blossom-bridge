@@ -55,14 +55,18 @@ class MainActivity : Activity() {
     }
 
     private class Quote(val id: Long, val agent: Boolean, val text: String)
+    /** A sent message being corrected. [draft] is what was in the typing box before, put back afterwards. */
+    private class Edit(val id: Long, val text: String, val draft: String)
 
     /** One line of a pop-up list. */
     private class Choice(val icon: IconDrawable.Kind, val text: String, val run: () -> Unit)
 
     private class Row(
-        val id: Long, val agent: Boolean, val timeMs: Long, val urgent: Boolean, var acknowledged: Boolean,
+        val id: Long, val agent: Boolean, val timeMs: Long, val urgent: Boolean, var acknowledged: Boolean, val editedMs: Long,
         val dayKey: String, val dayText: String, val style: Style,
         val container: LinearLayout, val dayLabel: TextView, val bubble: View, val avatar: View?, val footer: TextView,
+        /** A reply written straight on the page: no bubble behind it and no portrait beside it. */
+        val plain: Boolean,
         /** Answer buttons under an agent message, the text views search looks through, and how to unfold a long reply. */
         val choices: View?, val searchable: List<TextView>, val open: (() -> Unit)?,
     ) {
@@ -71,6 +75,8 @@ class MainActivity : Activity() {
 
     private val dark by lazy { getSharedPreferences("settings", MODE_PRIVATE).getBoolean("dark", false) }
     private val c by lazy { Palette(dark) }
+    /** Replies are plain serif text on the page unless Settings asks for bubbles. */
+    private val plainReplies by lazy { !getSharedPreferences("settings", MODE_PRIVATE).getBoolean(ChatUi.KEY_REPLY_BUBBLES, false) }
     /** The phone's storage, for delete requests. Tests put a folder of their own here. */
     internal var storage: PhoneStorage? = null
         get() = field ?: PhoneStorage(applicationContext).also { field = it }
@@ -91,6 +97,7 @@ class MainActivity : Activity() {
     private lateinit var quoteBar: LinearLayout
     private lateinit var quoteWho: TextView
     private lateinit var quoteWords: TextView
+    private lateinit var quoteClose: ImageView
     private lateinit var searchBar: LinearLayout
     private lateinit var searchInput: EditText
     private lateinit var searchCount: TextView
@@ -111,8 +118,9 @@ class MainActivity : Activity() {
     private var lastUserAckMs = 0L
     private var agentRepliedSince = false
     private var quoting: Quote? = null
+    private var editing: Edit? = null
     private var openList: PopupWindow? = null
-    private var sendReady: Boolean? = null
+    private var sendLook = -1
     private var jumpShown = false
     /** True while the chat glides to the newest message after "Jump to latest". */
     private var gliding = false
@@ -395,9 +403,10 @@ class MainActivity : Activity() {
         quoteWords = label("", 12.5f, c.muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
         quoted.addView(quoteWho); quoted.addView(quoteWords)
         quoteBar.addView(quoted, LinearLayout.LayoutParams(0, -2, 1f))
-        quoteBar.addView(icon(IconDrawable.Kind.CLOSE, c.muted, "Cancel the reply").apply {
-            setOnClickListener { quoting = null; updateComposer() }
-        }, LinearLayout.LayoutParams(dp(36), dp(36)))
+        quoteClose = icon(IconDrawable.Kind.CLOSE, c.muted, "Cancel the reply").apply {
+            setOnClickListener { if (editing != null) endEdit() else { quoting = null; updateComposer() } }
+        }
+        quoteBar.addView(quoteClose, LinearLayout.LayoutParams(dp(36), dp(36)))
         compose.addView(quoteBar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
 
         val line = row().apply { gravity = Gravity.BOTTOM }
@@ -453,7 +462,8 @@ class MainActivity : Activity() {
         return compose
     }
 
-    private fun setCompact(on: Boolean) {
+    /** The keyboard is open, so the banner and the step list give their room to the chat. Tests call it too. */
+    internal fun setCompact(on: Boolean) {
         if (on == compact || isDestroyed) return
         compact = on
         header.layoutParams = header.layoutParams.apply { height = dp(if (on) HEADER_COMPACT_DP else HEADER_DP) }
@@ -465,18 +475,29 @@ class MainActivity : Activity() {
 
     private fun updateComposer() {
         val ready = input.text.toString().isNotBlank()
-        if (ready != sendReady) {
-            // Quiet while the box is empty; filled rose as soon as there is something to send.
-            sendReady = ready
+        val edit = editing
+        val look = (if (ready) 1 else 0) + (if (edit != null) 2 else 0)
+        if (look != sendLook) {
+            // Quiet while the box is empty; filled rose as soon as there is something to send or to save.
+            sendLook = look
             sendButton.background = oval(if (ready) c.send else c.chip)
-            sendButton.setImageDrawable(IconDrawable(IconDrawable.Kind.SEND, if (ready) Color.WHITE else c.muted, dp(2).toFloat()))
+            sendButton.setImageDrawable(IconDrawable(
+                if (edit != null) IconDrawable.Kind.CHECK else IconDrawable.Kind.SEND, if (ready) Color.WHITE else c.muted, dp(2).toFloat(),
+            ))
+            sendButton.contentDescription = if (edit != null) "Save the edit" else "Send message"
         }
-        show(urgentBar, urgentOn)
+        // The urgent mark belongs to the next new message, so it waits while an old one is corrected.
+        show(urgentBar, urgentOn && edit == null)
         val quote = quoting
-        show(quoteBar, quote != null)
-        if (quote != null) {
+        show(quoteBar, edit != null || quote != null)
+        if (edit != null) {
+            setText(quoteWho, "Editing your message")
+            setText(quoteWords, edit.text)
+            quoteClose.contentDescription = "Cancel the edit"
+        } else if (quote != null) {
             setText(quoteWho, if (quote.agent) "Replying to your agent" else "Replying to your own message")
             setText(quoteWords, quote.text)
+            quoteClose.contentDescription = "Cancel the reply"
         }
     }
     private fun scrollToEnd() = scroll.scrollTo(0, content.bottom)
@@ -514,16 +535,53 @@ class MainActivity : Activity() {
 
     /** Starts an answer to one message: it is quoted above the typing box and travels with what you send next. */
     private fun startQuote(id: Long, agent: Boolean, text: String) {
+        if (editing != null) endEdit()
         quoting = Quote(id, agent, text)
         updateComposer()
         showKeyboard(input)
     }
 
-    private fun showMessageMenu(anchor: View, id: Long, agent: Boolean, quote: String, copyText: String) {
+    /** Puts a message you sent back into the typing box. Sending saves the correction; the cross leaves it as it was. */
+    private fun startEdit(id: Long, text: String) {
+        val draft = editing?.draft ?: input.text.toString()
+        editing = Edit(id, text, draft)
+        quoting = null
+        input.setText(text)
+        input.setSelection(input.text.length)
+        updateComposer()
+        showKeyboard(input)
+    }
+
+    /** Leaves editing and gives the typing box back what was in it before. */
+    private fun endEdit() {
+        val edit = editing ?: return
+        editing = null
+        input.setText(edit.draft)
+        input.setSelection(input.text.length)
+        updateComposer()
+    }
+
+    private fun saveEdit(edit: Edit, text: String) {
+        try {
+            val inbox = ChatService.sharedInbox(this)
+            val changed = inbox.edit(edit.id, text).getString("text") != edit.text
+            endEdit()
+            input.requestFocus()
+            lastRevision = inbox.revision
+            render(inbox)
+            if (changed) Toast.makeText(this, "Message edited", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, e.message ?: "Could not edit", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /** [editText] is the message's own words when it is one you wrote and can still correct. */
+    private fun showMessageMenu(anchor: View, id: Long, agent: Boolean, quote: String, copyText: String, editText: String? = null) {
         showList(anchor, !agent, listOf(
             Choice(IconDrawable.Kind.REPLY, "Reply") { startQuote(id, agent, quote) },
             Choice(IconDrawable.Kind.COPY, "Copy") { copy(copyText, "Message copied") },
             Choice(IconDrawable.Kind.SELECT, "Select text") { showSelectable(copyText) },
+            if (editText != null) Choice(IconDrawable.Kind.EDIT, "Edit") { startEdit(id, editText) } else null,
         ))
     }
 
@@ -723,6 +781,7 @@ class MainActivity : Activity() {
             }
         }
         setLineSpacing(0f, 1.2f); setLinkTextColor(c.link)
+        if (plainReplies) { typeface = Typeface.SERIF; textSize = 16f; setLineSpacing(0f, 1.25f) }
         ChatUi.setLinkedText(this, styled)
         setOnLongClickListener(parts.hold)
         parts.searchable += this
@@ -757,7 +816,9 @@ class MainActivity : Activity() {
                 is RichText.Paragraph -> richLine(block.spans, parts)
                 is RichText.Item -> row().apply {
                     gravity = Gravity.TOP
-                    addView(label(block.marker, 15.5f, c.accent, true).apply { minWidth = dp(22); setLineSpacing(0f, 1.2f) })
+                    addView(label(block.marker, if (plainReplies) 16f else 15.5f, c.accent, true).apply {
+                        minWidth = dp(22); setLineSpacing(0f, if (plainReplies) 1.25f else 1.2f)
+                    })
                     addView(richLine(block.spans, parts))
                 }
                 is RichText.Code -> codeBox(block, parts)
@@ -771,13 +832,15 @@ class MainActivity : Activity() {
     }
 
     /** Adds the reply text to its bubble. Long replies fold; the returned function unfolds one (search uses it). */
-    private fun agentBubble(id: Long, text: String, bubble: LinearLayout, parts: Parts): (() -> Unit)? {
+    private fun agentBubble(id: Long, text: String, bubble: LinearLayout, parts: Parts, plain: Boolean = false): (() -> Unit)? {
         val body = richBody(text, parts)
         if (!ChatUi.shouldFold(text)) { bubble.addView(body); return null }
         val fold = FoldLayout(this, dp(210))
         fold.addView(body, FrameLayout.LayoutParams(-1, -2))
+        // The cut-off end fades into what is behind it: the bubble, or the page for a plain reply.
+        val behind = if (plain) c.page else c.surface
         val fade = View(this).apply {
-            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(tint(c.surface, 0), c.surface))
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(tint(behind, 0), behind))
         }
         fold.addView(fade, FrameLayout.LayoutParams(-1, dp(52), Gravity.BOTTOM))
         val toggle = label("", 13f, c.accent, true).apply { setPadding(0, dp(8), dp(12), dp(2)) }
@@ -900,7 +963,7 @@ class MainActivity : Activity() {
                     requestId, delete, gone.count { it.getString("type") == "file" }, gone.count { it.getString("type") == "folder" },
                     result.optLong("freed_bytes"), left,
                 )
-                ChatService.sharedInbox(context).add("user", text.take(1900))
+                ChatService.sharedInbox(context).add("user", text.take(1900), fixed = true)
                 null
             } catch (e: Exception) {
                 e.message ?: "Could not delete"
@@ -932,10 +995,13 @@ class MainActivity : Activity() {
         val attachment = if (agent) null else ChatUi.parseAttachment(text)
         val image = if (agent) m.optJSONObject("image") else null
         val style = if (attachment != null) Style.CARD else if (agent) Style.AGENT else Style.USER
-        val bubble = BoundedColumn(this, (resources.displayMetrics.widthPixels * .8f).toInt())
+        val plain = plainReplies && style == Style.AGENT && image == null
+        val bubble = BoundedColumn(this, if (plain) Int.MAX_VALUE else (resources.displayMetrics.widthPixels * .8f).toInt())
         val quoteText = ChatUi.quoteExcerpt(text, image != null)
         val copyText = if (attachment != null) attachment.name else if (agent) RichText.plain(text) else text
-        val parts = Parts({ showMessageMenu(bubble, id, agent, quoteText, copyText); true })
+        // Words you typed can be corrected; files, pictures and what the app wrote for you cannot.
+        val editText = if (style == Style.USER && !m.optBoolean("fixed")) text else null
+        val parts = Parts({ showMessageMenu(bubble, id, agent, quoteText, copyText, editText); true })
         bubble.setOnLongClickListener(parts.hold)
         val quote = m.optJSONObject("reply_to")
         var open: (() -> Unit)? = null
@@ -957,9 +1023,9 @@ class MainActivity : Activity() {
                     bubble.addView(caption)
                 }
             } else {
-                bubble.setPadding(dp(14), dp(10), dp(14), dp(11))
-                if (quote != null) bubble.addView(quoteBlock(quote, false), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(7) })
-                open = agentBubble(id, text, bubble, parts)
+                if (plain) bubble.setPadding(dp(4), dp(2), dp(4), dp(2)) else bubble.setPadding(dp(14), dp(10), dp(14), dp(11))
+                if (quote != null) bubble.addView(quoteBlock(quote, false), LinearLayout.LayoutParams(if (plain) -2 else -1, -2).apply { bottomMargin = dp(7) })
+                open = agentBubble(id, text, bubble, parts, plain)
             }
             Style.USER -> {
                 bubble.setPadding(dp(14), dp(9), dp(14), dp(10))
@@ -976,25 +1042,26 @@ class MainActivity : Activity() {
             gravity = Gravity.BOTTOM or if (agent) Gravity.START else Gravity.END
             onSwipe = { startQuote(id, agent, quoteText) }
         }
-        val avatar = if (agent) portrait(c.line, 1, null) else null
+        val avatar = if (agent && !plainReplies) portrait(c.line, 1, null) else null
         if (avatar != null) line.addView(avatar, LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(8) })
-        line.addView(bubble, LinearLayout.LayoutParams(-2, -2))
+        line.addView(bubble, LinearLayout.LayoutParams(if (plain) -1 else -2, -2))
         container.addView(line, LinearLayout.LayoutParams(-1, -2))
         val offered = if (agent) m.optJSONArray("choices") else null
         val choices = if (offered != null && offered.length() > 0) choiceButtons(id, offered) else null
-        if (choices != null) container.addView(choices, LinearLayout.LayoutParams(-1, -2).apply { marginStart = dp(36); topMargin = dp(8) })
+        // What hangs under a reply starts where the reply starts: past the portrait when there is one.
+        val inset = dp(if (agent && !plainReplies) 36 else 4)
+        if (choices != null) container.addView(choices, LinearLayout.LayoutParams(-1, -2).apply { marginStart = inset; topMargin = dp(8) })
         val asked = if (agent) m.optLong("delete_request") else 0L
-        if (asked != 0L) container.addView(deleteBar(asked), LinearLayout.LayoutParams(-1, -2).apply { marginStart = dp(36); topMargin = dp(8) })
+        if (asked != 0L) container.addView(deleteBar(asked), LinearLayout.LayoutParams(-1, -2).apply { marginStart = inset; topMargin = dp(8) })
         val footer = label("", 11f, c.muted).apply {
             gravity = if (agent) Gravity.START else Gravity.END
-            // The time starts at the bubble's left edge: past the portrait and the gap beside it.
-            setPadding(dp(if (agent) 36 else 4), dp(4), dp(4), 0)
+            setPadding(inset, dp(4), dp(4), 0)
         }
         container.addView(footer, LinearLayout.LayoutParams(-1, -2))
         return Row(
-            id, agent, time.time, m.optBoolean("urgent"), m.optBoolean("acknowledged"),
+            id, agent, time.time, m.optBoolean("urgent"), m.optBoolean("acknowledged"), m.optLong("edited_ms"),
             dayKeyFormat.format(time), dayTextFormat.format(time), style, container, dayLabel, bubble, avatar, footer,
-            choices, parts.searchable, open,
+            plain, choices, parts.searchable, open,
         )
     }
 
@@ -1009,7 +1076,8 @@ class MainActivity : Activity() {
             show(r.dayLabel, r.dayKey != lastDay)
             if (r.dayKey != lastDay) setText(r.dayLabel, when (r.dayKey) { today -> "Today"; yesterday -> "Yesterday"; else -> r.dayText })
             lastDay = r.dayKey
-            val grouped = next != null && next.dayKey == r.dayKey && ChatUi.groupedWithNext(
+            // A corrected message keeps its own line underneath, where it says so.
+            val grouped = next != null && next.dayKey == r.dayKey && r.editedMs == 0L && ChatUi.groupedWithNext(
                 r.agent, r.timeMs, r.urgent, r.acknowledged, next.agent, next.timeMs, next.urgent, next.acknowledged,
             )
             show(r.footer, !grouped)
@@ -1017,17 +1085,18 @@ class MainActivity : Activity() {
                 val time = clock.format(Date(r.timeMs))
                 setText(r.footer, when {
                     r.agent -> time
-                    else -> (if (r.urgent) "Urgent · " else "") + time + (if (r.acknowledged) " · Read" else " · Not read yet")
+                    else -> ChatUi.sentFooter(time, r.urgent, r.editedMs != 0L, r.acknowledged)
                 })
                 r.footer.setTextColor(if (r.urgent && !r.agent) c.accent else c.muted)
             }
             // Only the last bubble of a group points at its sender and carries the portrait.
             if (r.tail != !grouped) {
                 r.tail = !grouped
-                r.bubble.background = bubbleShape(r.style, !grouped)
+                if (!r.plain) r.bubble.background = bubbleShape(r.style, !grouped)
                 r.avatar?.visibility = if (grouped) View.INVISIBLE else View.VISIBLE
             }
-            val gap = dp(if (grouped) 3 else 14)
+            // Plain replies are paragraphs on a page, so they keep more air between them than bubbles do.
+            val gap = dp(if (r.plain) (if (grouped) 10 else 16) else if (grouped) 3 else 14)
             val params = r.container.layoutParams as LinearLayout.LayoutParams
             if (params.bottomMargin != gap) { params.bottomMargin = gap; r.container.layoutParams = params }
         }
@@ -1042,8 +1111,11 @@ class MainActivity : Activity() {
     private fun render(inbox: Inbox) {
         val data = inbox.messages()
         val count = data.length()
-        // Normal updates only append or change read state. Anything else (old messages trimmed) rebuilds.
-        val appendOnly = rows.size <= count && rows.indices.all { rows[it].id == data.getJSONObject(it).getLong("id") }
+        // Normal updates only append or change read state. Anything else (old messages trimmed, one edited) rebuilds.
+        val appendOnly = rows.size <= count && rows.indices.all {
+            val m = data.getJSONObject(it)
+            rows[it].id == m.getLong("id") && rows[it].editedMs == m.optLong("edited_ms")
+        }
         if (!appendOnly) { messages.removeAllViews(); rows.clear(); welcome = null }
         lastUserAckMs = 0L
         agentRepliedSince = false
@@ -1325,13 +1397,15 @@ class MainActivity : Activity() {
      */
     private fun renderTasks(working: Boolean) {
         val tasks = if (working) ChatService.agentTasks else emptyList()
-        val key = "$working:${ChatService.agentMessage}:$tasksExpanded:$compact:$tasks"
+        // The card counts the minutes of the current step, so it is drawn again when the minute changes.
+        val running = if (working && ChatService.agentStepMs > 0L) System.currentTimeMillis() - ChatService.agentStepMs else 0L
+        val key = "$working:${ChatService.agentMessage}:$tasksExpanded:$compact:$tasks:${running / 60_000L}"
         if (key == lastTaskKey) return
         lastTaskKey = key
         taskCard.removeAllViews()
         show(taskCard, working)
         if (!working) { lastProgress = 0f; listWasShown = null; return }
-        val headline = ChatUi.taskHeadline(tasks, ChatService.agentMessage)
+        val headline = ChatUi.taskHeadline(tasks, ChatService.agentMessage, running)
         val listShown = tasks.isNotEmpty() && tasksExpanded && !compact
         val toggled = turnChevron && listWasShown != null && listWasShown != listShown
         turnChevron = false
@@ -1379,7 +1453,13 @@ class MainActivity : Activity() {
                 if (toggled) animate().rotation(turned).setDuration(200).start()
             }, LinearLayout.LayoutParams(dp(36), dp(36)))
             head.setOnClickListener {
-                tasksExpanded = !tasksExpanded
+                if (compact) {
+                    // With the keyboard up there is no room for the steps: the tap puts it away and opens them.
+                    tasksExpanded = true
+                    (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(input.windowToken, 0)
+                } else {
+                    tasksExpanded = !tasksExpanded
+                }
                 getSharedPreferences("settings", MODE_PRIVATE).edit().putBoolean("steps_open", tasksExpanded).apply()
                 turnChevron = true
                 renderTasks(true)
@@ -1401,7 +1481,7 @@ class MainActivity : Activity() {
                 if (task.state == "active" && current == null) current = item
                 list.addView(item)
             }
-            list.addView(label(ChatUi.WORKING_HINT, 11.5f, c.muted).apply { setPadding(0, dp(6), 0, dp(4)) })
+            list.addView(label(ChatUi.workingHint(running), 11.5f, c.muted).apply { setPadding(0, dp(6), 0, dp(4)) })
             val steps = CappedScroll(this, dp(172)).apply { isVerticalScrollBarEnabled = false; addView(list) }
             panel.addView(View(this).apply { setBackgroundColor(c.line) }, LinearLayout.LayoutParams(-1, dp(1)).apply { setMargins(dp(14), 0, dp(14), dp(2)) })
             panel.addView(steps)
@@ -1430,6 +1510,8 @@ class MainActivity : Activity() {
 
     private fun send() {
         val text = input.text.toString().trim()
+        val edit = editing
+        if (edit != null) { if (text.isNotEmpty()) saveEdit(edit, text); return }
         if (text.isEmpty() || !post(text, quoting?.id ?: 0L)) return
         input.text.clear()
         input.requestFocus()
@@ -1437,7 +1519,7 @@ class MainActivity : Activity() {
         saveDraft()
     }
     private fun saveDraft() {
-        getSharedPreferences("settings", MODE_PRIVATE).edit().putString("draft", input.text.toString()).apply()
+        getSharedPreferences("settings", MODE_PRIVATE).edit().putString("draft", editing?.draft ?: input.text.toString()).apply()
     }
 
     private fun clipboard() = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -1509,7 +1591,8 @@ class MainActivity : Activity() {
     }
     override fun onResume() {
         super.onResume()
-        if (getSharedPreferences("settings", MODE_PRIVATE).getBoolean("dark", false) != dark) { recreate(); return }
+        val settings = getSharedPreferences("settings", MODE_PRIVATE)
+        if (settings.getBoolean("dark", false) != dark || settings.getBoolean(ChatUi.KEY_REPLY_BUBBLES, false) == plainReplies) { recreate(); return }
         ChatService.chatVisible = true
         ChatService.chatOpened(this)
         offlineSince = 0L

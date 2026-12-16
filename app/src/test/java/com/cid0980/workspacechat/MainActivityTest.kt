@@ -3,6 +3,7 @@ package com.cid0980.workspacechat
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Paint
+import android.graphics.Typeface
 import android.os.Looper
 import android.text.Spanned
 import android.text.style.StyleSpan
@@ -517,5 +518,119 @@ class MainActivityTest {
         assertTrue(viewer.isShowing)
         find(viewer.window!!.decorView) { it.contentDescription == "Close the picture" }!!.performClick()
         assertFalse(viewer.isShowing)
+    }
+
+    @Test
+    fun aSentMessageCanBeEditedFromItsMenu() {
+        inbox.add("agent", "Which one should go?")
+        val sent = inbox.add("user", "Delete the fisrt one").getLong("id")
+        inbox.ack(setOf(sent))
+        val root = open()
+        val input = find(root) { it is EditText } as EditText
+        input.setText("half typed")
+
+        // An agent's message has no Edit; your own has.
+        text(root, "Which one should go?")!!.performLongClick()
+        assertEquals(listOf("Reply", "Copy", "Select text"), listLines())
+        text(root, "Delete the fisrt one")!!.performLongClick()
+        assertEquals(listOf("Reply", "Copy", "Select text", "Edit"), listLines())
+        pick("Edit")
+
+        assertNotNull(text(root, "Editing your message"))
+        assertEquals("Delete the fisrt one", input.text.toString())
+        assertTrue(input.isFocused)
+        assertNotNull(find(root) { it.contentDescription == "Save the edit" })
+        assertNull(find(root) { it.contentDescription == "Send message" })
+
+        input.setText("Delete the first one")
+        find(root) { it.contentDescription == "Save the edit" }!!.performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        // Corrected in place: no new message, unread again, and what was being typed is back.
+        assertEquals(2, inbox.messages().length())
+        assertEquals("Delete the first one", inbox.messages().getJSONObject(1).getString("text"))
+        assertEquals(1, inbox.pending())
+        assertNotNull(text(root, "Delete the first one"))
+        assertNull(text(root, "Delete the fisrt one"))
+        assertTrue(texts(root).toString(), texts(root).any { it.endsWith(" · Edited · Not read yet") })
+        assertNull(text(root, "Editing your message"))
+        assertEquals("half typed", input.text.toString())
+        assertTrue(input.isFocused)
+        assertNotNull(find(root) { it.contentDescription == "Send message" })
+        assertEquals("Message edited", org.robolectric.shadows.ShadowToast.getTextOfLatestToast())
+
+        // The cross leaves the message as it was.
+        text(root, "Delete the first one")!!.performLongClick()
+        pick("Edit")
+        input.setText("Something else")
+        find(root) { it.contentDescription == "Cancel the edit" }!!.performClick()
+        assertEquals("half typed", input.text.toString())
+        assertEquals("Delete the first one", inbox.messages().getJSONObject(1).getString("text"))
+        assertNull(text(root, "Editing your message"))
+    }
+
+    @Test
+    fun whatTheAppWroteForYouAndFilesHaveNoEdit() {
+        inbox.add("user", "Deleted 3 files, 444 KB freed (delete request 1).", fixed = true)
+        val root = open()
+
+        text(root, "Deleted 3 files, 444 KB freed (delete request 1).")!!.performLongClick()
+        assertEquals(listOf("Reply", "Copy", "Select text"), listLines())
+    }
+
+    @Test
+    fun repliesArePlainTextOnThePageUnlessBubblesAreChosen() {
+        inbox.add("agent", "Here is the plan")
+        inbox.add("user", "Thanks")
+        fun bubbleOf(view: View): View {
+            var at = view
+            while (at !is BoundedColumn) at = at.parent as View
+            return at
+        }
+
+        var root = open()
+        val reply = text(root, "Here is the plan")!!
+        assertEquals(Typeface.SERIF, reply.typeface)
+        assertNull(bubbleOf(reply).background)
+        // The reply may use the whole line; your own message keeps its bubble.
+        assertEquals(-1, bubbleOf(reply).layoutParams.width)
+        assertNotNull(bubbleOf(text(root, "Thanks")!!).background)
+
+        RuntimeEnvironment.getApplication().getSharedPreferences("settings", 0).edit().putBoolean(ChatUi.KEY_REPLY_BUBBLES, true).commit()
+        root = open()
+        val boxed = text(root, "Here is the plan")!!
+        assertFalse(boxed.typeface == Typeface.SERIF)
+        assertNotNull(bubbleOf(boxed).background)
+        assertEquals(-2, bubbleOf(boxed).layoutParams.width)
+    }
+
+    @Test
+    fun tappingTheTaskCardWithTheKeyboardOpenShowsTheSteps() {
+        ChatService.agentState = "working"
+        ChatService.agentMessage = "Running tests"
+        ChatService.agentTasks = AgentTask.parse(
+            JSONArray()
+                .put(JSONObject().put("text", "Read messages").put("state", "done"))
+                .put(JSONObject().put("text", "Run tests").put("state", "active")),
+        )
+        ChatService.agentStepMs = System.currentTimeMillis() - 6 * 60_000L - 2_000L
+        try {
+            val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+            shadowOf(Looper.getMainLooper()).idle()
+            val root = activity.findViewById<ViewGroup>(android.R.id.content)
+            // The card says how long the step has been running.
+            assertNotNull(text(root, "NOW · 6 MIN"))
+
+            activity.setCompact(true)
+            assertNull(text(root, "Read messages"))
+            find(root) { it.contentDescription == "Agent working: Run tests" }!!.performClick()
+            // The tap asks for the steps; they appear as soon as the keyboard is away.
+            activity.setCompact(false)
+            assertNotNull(text(root, "Read messages"))
+            assertNotNull(text(root, ChatUi.workingHint(6 * 60_000L)))
+            assertTrue(RuntimeEnvironment.getApplication().getSharedPreferences("settings", 0).getBoolean("steps_open", false))
+        } finally {
+            ChatService.agentStepMs = 0L
+        }
     }
 }

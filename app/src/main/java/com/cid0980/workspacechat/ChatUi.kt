@@ -11,6 +11,8 @@ import java.util.Locale
 class Palette(dark: Boolean) {
     val canvas = if (dark) Color.rgb(30, 23, 26) else Color.rgb(255, 245, 248)
     val canvasEnd = if (dark) Color.rgb(37, 27, 31) else Color.rgb(252, 232, 238)
+    /** The page behind the chat at about mid-height, for what has to fade into it. */
+    val page = if (dark) Color.rgb(33, 25, 28) else Color.rgb(254, 239, 243)
     /** Shade laid over the lower part of the banner picture so the title stays readable. */
     val header = if (dark) Color.rgb(30, 18, 23) else Color.rgb(56, 26, 36)
     /** Agent bubbles, cards and the composer. */
@@ -136,6 +138,20 @@ object ChatUi {
         }
     }
 
+    /** How long something has been going on, in a few characters: "40 s", "6 min", "2 h". */
+    fun waited(ms: Long): String {
+        val seconds = ms.coerceAtLeast(0L) / 1000L
+        return when {
+            seconds < 60 -> "$seconds s"
+            seconds < 3600 -> "${seconds / 60} min"
+            else -> "${seconds / 3600} h"
+        }
+    }
+
+    /** The small line under a message you sent: when, whether it was corrected, and whether the agent has read it. */
+    fun sentFooter(time: String, urgent: Boolean, edited: Boolean, read: Boolean): String =
+        (if (urgent) "Urgent · " else "") + time + (if (edited) " · Edited" else "") + (if (read) " · Read" else " · Not read yet")
+
     /** Shown at the foot of the open step list. */
     const val WORKING_HINT = "Your agent reads new messages between steps."
 
@@ -226,20 +242,30 @@ object ChatUi {
     /** What the task bar says while the agent works: a small label, the current step and what follows. */
     data class TaskHeadline(val label: String, val title: String, val detail: String)
 
-    fun taskHeadline(tasks: List<AgentTask>, message: String): TaskHeadline {
+    /** [runningMs] is how long the agent has been on the current step; from a minute on, the label says so. */
+    fun taskHeadline(tasks: List<AgentTask>, message: String, runningMs: Long = 0L): TaskHeadline {
         val note = message.trim()
-        if (tasks.isEmpty()) return TaskHeadline("NOW", note.ifEmpty { "Working on your request" }, "")
+        val now = if (runningMs >= 60_000L) "NOW · ${waited(runningMs).uppercase(Locale.US)}" else "NOW"
+        if (tasks.isEmpty()) return TaskHeadline(now, note.ifEmpty { "Working on your request" }, "")
         val active = tasks.firstOrNull { it.state == "active" }
         val next = tasks.firstOrNull { it.state == "pending" }
         return when {
             active != null -> TaskHeadline(
-                "NOW", active.text,
+                now, active.text,
                 if (next != null) "Next: ${next.text}" else if (note.isNotEmpty() && note != active.text) note else "Last step",
             )
-            next != null -> TaskHeadline("NOW", note.ifEmpty { "Getting ready" }, "Next: ${next.text}")
+            next != null -> TaskHeadline(now, note.ifEmpty { "Getting ready" }, "Next: ${next.text}")
             else -> TaskHeadline("DONE", note.ifEmpty { "All steps finished" }, "")
         }
     }
+
+    /** What the agent is on right now: the step in progress, or its note when it sent no list. Empty when it is not working. */
+    fun currentStep(state: String, tasks: List<AgentTask>, message: String): String =
+        if (state != "working") "" else tasks.firstOrNull { it.state == "active" }?.text ?: "note: ${message.trim()}"
+
+    /** The line under the open step list. A step that has run for a while says for how long, so working and stuck look different. */
+    fun workingHint(runningMs: Long): String =
+        if (runningMs >= 60_000L) "This step has been running for ${waited(runningMs)}. $WORKING_HINT" else WORKING_HINT
 
     /** One step as the bridge notification lists it. */
     data class NoticeStep(val text: String, val state: String)
@@ -285,6 +311,8 @@ object ChatUi {
     }
 
     const val PICTURE_PREFIX = "Picture: "
+    /** Setting: draw replies in bubbles beside the portrait instead of as plain text on the page. */
+    const val KEY_REPLY_BUBBLES = "reply_bubbles"
 
     /** Text stored for a picture the agent sent without a caption. The chat shows the picture instead of it. */
     fun pictureText(name: String, caption: String): String = caption.trim().ifEmpty { PICTURE_PREFIX + name }

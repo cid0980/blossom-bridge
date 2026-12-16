@@ -270,4 +270,28 @@ class ChatUiTest {
         assertEquals("You kept everything", ChatUi.deleteState("declined", 0, 40, 0))
         assertEquals("This request is no longer available", ChatUi.deleteState(null, 0, 0, 0))
     }
+
+    @Test
+    fun aStepThatRunsLongSaysForHowLong() {
+        val tasks = listOf(AgentTask("Read", "done"), AgentTask("Build", "active"), AgentTask("Publish", "pending"))
+        assertEquals("NOW", ChatUi.taskHeadline(tasks, "", 59_000L).label)
+        assertEquals("NOW · 6 MIN", ChatUi.taskHeadline(tasks, "", 6 * 60_000L + 5_000L).label)
+        assertEquals("NOW · 2 H", ChatUi.taskHeadline(emptyList(), "Thinking", 2 * 3_600_000L).label)
+        assertEquals("DONE", ChatUi.taskHeadline(listOf(AgentTask("Read", "done")), "", 6 * 60_000L).label)
+        assertEquals(ChatUi.WORKING_HINT, ChatUi.workingHint(30_000L))
+        assertEquals("This step has been running for 6 min. ${ChatUi.WORKING_HINT}", ChatUi.workingHint(6 * 60_000L))
+        assertEquals("40 s", ChatUi.waited(40_500L))
+        assertEquals("0 s", ChatUi.waited(-5L))
+
+        assertEquals("Build", ChatUi.currentStep("working", tasks, "Compiling"))
+        assertEquals("note: Compiling", ChatUi.currentStep("working", emptyList(), " Compiling "))
+        assertEquals("", ChatUi.currentStep("idle", tasks, "Compiling"))
+    }
+
+    @Test
+    fun theLineUnderYourMessageSaysEditedAndRead() {
+        assertEquals("9:41 AM · Not read yet", ChatUi.sentFooter("9:41 AM", urgent = false, edited = false, read = false))
+        assertEquals("9:41 AM · Edited · Not read yet", ChatUi.sentFooter("9:41 AM", urgent = false, edited = true, read = false))
+        assertEquals("Urgent · 9:41 AM · Edited · Read", ChatUi.sentFooter("9:41 AM", urgent = true, edited = true, read = true))
+    }
 }

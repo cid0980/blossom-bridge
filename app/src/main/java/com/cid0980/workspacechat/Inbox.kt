@@ -22,11 +22,12 @@ class Inbox(context: Context) {
      * [choices] are quick answers an agent offers under its message. [replyTo] quotes an earlier message;
      * a short copy of it is stored with the new one, so the quote survives when old messages are trimmed.
      * [image] names a picture saved in the attachment store. [deleteRequest] is the delete request this
-     * message asks the user to answer.
+     * message asks the user to answer. [fixed] marks a message the app wrote itself, which cannot be edited.
      */
     @Synchronized fun add(
         from: String, text: String, urgent: Boolean = false,
         choices: List<String> = emptyList(), replyTo: Long = 0L, image: JSONObject? = null, deleteRequest: Long = 0L,
+        fixed: Boolean = false,
     ): JSONObject {
         require(from in listOf("user", "agent") && text.trim().length in 1..2000)
         require(choices.isEmpty() || from == "agent") { "Only an agent can offer choices" }
@@ -47,11 +48,42 @@ class Inbox(context: Context) {
         )
         if (image != null) row.put("image", JSONObject(image.toString()))
         if (deleteRequest != 0L) row.put("delete_request", deleteRequest)
+        if (fixed) row.put("fixed", true)
         rows.add(row); save(); return JSONObject(row.toString())
     }
+    /** Whether the user can still change the words of this message: their own text, not a file and not written by the app. */
+    @Synchronized fun editable(id: Long): Boolean = rows.firstOrNull { it.getLong("id") == id }?.let(::canEdit) ?: false
+
+    private fun canEdit(row: JSONObject) = row.getString("from") == "user" && !row.optBoolean("fixed") &&
+        ChatUi.parseAttachment(row.getString("text")) == null
+
+    /**
+     * Replaces the words of a message the user sent. The message becomes unread again, so the agent gets the
+     * corrected text; the earlier words are not kept anywhere. Messages that quote it show the new words too.
+     */
+    @Synchronized fun edit(id: Long, text: String): JSONObject {
+        val row = rows.firstOrNull { it.getLong("id") == id } ?: throw IllegalArgumentException("This message is no longer in the chat")
+        require(canEdit(row)) { "This message cannot be edited" }
+        val words = text.trim()
+        require(words.length in 1..2000) { "A message has 1 to 2000 characters" }
+        require(ChatUi.parseAttachment(words) == null) { "This message cannot be edited" }
+        if (words == row.getString("text")) return JSONObject(row.toString())
+        // The agent may have read the earlier words already; it is told so, and reads the message again.
+        if (row.optBoolean("acknowledged")) row.put("read_before_edit", true)
+        row.put("text", words).put("edited_ms", System.currentTimeMillis()).put("acknowledged", false)
+        rows.forEach { other ->
+            val quote = other.optJSONObject("reply_to")
+            if (quote != null && quote.optLong("id") == id) quote.put("text", ChatUi.quoteExcerpt(words, false))
+        }
+        save(); return JSONObject(row.toString())
+    }
+    /** With [unreadOnly], a message the user corrected counts as new again, whatever [after] says. */
     @Synchronized fun messages(after: Long = 0, unreadOnly: Boolean = false): JSONArray {
         val out = JSONArray()
-        rows.filter { it.getLong("id") > after && (!unreadOnly || (it.getString("from") == "user" && !it.optBoolean("acknowledged"))) }.forEach(out::put)
+        rows.filter {
+            if (unreadOnly) it.getString("from") == "user" && !it.optBoolean("acknowledged") && (it.getLong("id") > after || it.has("edited_ms"))
+            else it.getLong("id") > after
+        }.forEach(out::put)
         return out
     }
     @Synchronized fun ack(ids: Set<Long>): Int {

@@ -31,7 +31,7 @@ import android.widget.ScrollView
 // Small drawn pieces of the chat screen. Every icon is a shape, so nothing depends on a font glyph.
 
 internal class IconDrawable(private val kind: Kind, color: Int, private val stroke: Float) : Drawable() {
-    enum class Kind { SEND, PLUS, CLOSE, MENU, UP, DOWN, SEARCH, REPLY, COPY, SETTINGS, MOON, SUN, FILE, URGENT, PICTURE, NEXT, CHECK, SELECT }
+    enum class Kind { SEND, PLUS, CLOSE, MENU, UP, DOWN, SEARCH, REPLY, COPY, SETTINGS, MOON, SUN, FILE, URGENT, PICTURE, NEXT, CHECK, SELECT, EDIT }
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND; strokeWidth = stroke; this.color = color
@@ -112,6 +112,11 @@ internal class IconDrawable(private val kind: Kind, color: Int, private val stro
             }
             Kind.NEXT -> lines(canvas, x - u * .45f, y - u * .9f, x + u * .45f, y, x - u * .45f, y + u * .9f)
             Kind.CHECK -> lines(canvas, x - u, y + u * .05f, x - u * .3f, y + u * .75f, x + u, y - u * .65f)
+            Kind.EDIT -> {
+                // A pencil leaning to the right, its point at the lower left.
+                lines(canvas, x - u, y + u, x - u * .8f, y + u * .25f, x + u * .45f, y - u, x + u, y - u * .45f, x - u * .25f, y + u * .8f, x - u, y + u)
+                lines(canvas, x + u * .1f, y - u * .65f, x + u * .65f, y - u * .1f)
+            }
             Kind.PICTURE -> {
                 // A framed picture: a hill and the sun.
                 canvas.drawRoundRect(x - u, y - u * .8f, x + u, y + u * .8f, u * .3f, u * .3f, paint)

@@ -59,6 +59,11 @@ class ChatServer(
                     val message = body.optString("message", "").take(160)
                     // Each update replaces the whole task list; a list is only shown while working.
                     val tasks = if (state == "working") AgentTask.parse(body.optJSONArray("tasks")) else emptyList()
+                    // The clock on the task card starts again whenever the agent moves to another step.
+                    val step = ChatUi.currentStep(state, tasks, message)
+                    if (step != ChatUi.currentStep(ChatService.agentState, ChatService.agentTasks, ChatService.agentMessage)) {
+                        ChatService.agentStepMs = System.currentTimeMillis()
+                    }
                     ChatService.agentState = state
                     ChatService.agentMessage = message
                     ChatService.agentTasks = tasks
