@@ -59,7 +59,7 @@ class SettingsActivity : Activity() {
             background=card(surface,18);clipToOutline=true
             contentDescription="Your assistant writing notes under cherry blossoms"
         },LinearLayout.LayoutParams(-1,dp(132)).apply { topMargin=dp(10) })
-        section("Appearance", "Warm paper tones in light mode, soft charcoal in dark mode.")
+        section("Appearance", "Blossom pink in light mode, deep plum in dark mode.")
         action("Dark mode",if(dark)"On · tap to switch to light" else "Off · tap to switch to dark") {
             prefs.edit().putBoolean("dark",!dark).apply();showSettings()
         }

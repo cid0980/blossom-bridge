@@ -3,19 +3,24 @@ package com.cid0980.workspacechat
 import android.app.Activity
 import android.os.Bundle
 import android.content.*
-import android.graphics.Canvas
-import android.graphics.ColorFilter
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.PixelFormat
 import android.graphics.Typeface
-import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.text.Editable
 import android.text.InputFilter
 import android.text.InputType
+import android.text.SpannableStringBuilder
+import android.text.Spanned
 import android.text.TextUtils
 import android.text.TextWatcher
+import android.text.style.BackgroundColorSpan
+import android.text.style.RelativeSizeSpan
+import android.text.style.StyleSpan
+import android.text.style.TypefaceSpan
 import android.view.*
 import android.view.inputmethod.EditorInfo
 import android.widget.*
@@ -24,110 +29,50 @@ import java.text.SimpleDateFormat
 import java.util.*
 import java.util.concurrent.Executors
 
-/** Chat-first screen: replies sit on the paper canvas, your messages in a soft bubble, one composer card. */
+/**
+ * Chat-first screen in the Blossom look: a picture banner on top, replies in white bubbles, your
+ * messages in rose, the agent's task bar just above the typing box.
+ */
 class MainActivity : Activity() {
+    private enum class Style { AGENT, USER, CARD }
+
+    private companion object {
+        const val HEADER_DP = 108
+        const val HEADER_COMPACT_DP = 62
+        const val BANNER_FOCUS_Y = .16f
+        const val BANNER_NIGHT_DIM = 96
+    }
+
     private class Row(
         val id: Long, val agent: Boolean, val timeMs: Long, val urgent: Boolean, var acknowledged: Boolean,
-        val dayKey: String, val dayText: String,
-        val container: LinearLayout, val dayLabel: TextView, val footer: TextView,
-    )
-
-    /** Send arrow drawn as a path so it never depends on a font glyph. */
-    private class ArrowDrawable(color: Int, stroke: Float) : Drawable() {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
-            strokeWidth = stroke; this.color = color
-        }
-        override fun draw(canvas: Canvas) {
-            val x = bounds.exactCenterX(); val y = bounds.exactCenterY(); val h = bounds.height() * .2f
-            canvas.drawLine(x, y + h, x, y - h, paint)
-            canvas.drawPath(Path().apply { moveTo(x - h, y); lineTo(x, y - h); lineTo(x + h, y) }, paint)
-        }
-        override fun setAlpha(alpha: Int) { paint.alpha = alpha }
-        override fun setColorFilter(filter: ColorFilter?) { paint.colorFilter = filter }
-        @Deprecated("Required by Drawable") override fun getOpacity() = PixelFormat.TRANSLUCENT
-    }
-
-    /** Step marker drawn as shapes: hollow ring to do, ring with a dot in progress, ticked disc when done. */
-    private class StepDrawable(
-        private val state: String, private val done: Int, private val active: Int,
-        private val idle: Int, private val tick: Int, private val stroke: Float,
-    ) : Drawable() {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND; strokeWidth = stroke }
-        override fun draw(canvas: Canvas) {
-            val x = bounds.exactCenterX(); val y = bounds.exactCenterY()
-            val r = minOf(bounds.width(), bounds.height()) / 2f - stroke
-            when (state) {
-                "done" -> {
-                    paint.style = Paint.Style.FILL; paint.color = done
-                    canvas.drawCircle(x, y, r + stroke / 2, paint)
-                    paint.style = Paint.Style.STROKE; paint.color = tick
-                    canvas.drawPath(Path().apply { moveTo(x - r * .45f, y + r * .04f); lineTo(x - r * .1f, y + r * .38f); lineTo(x + r * .48f, y - r * .3f) }, paint)
-                }
-                "active" -> {
-                    paint.style = Paint.Style.STROKE; paint.color = active
-                    canvas.drawCircle(x, y, r, paint)
-                    paint.style = Paint.Style.FILL
-                    canvas.drawCircle(x, y, r * .45f, paint)
-                }
-                else -> {
-                    paint.style = Paint.Style.STROKE; paint.color = idle
-                    canvas.drawCircle(x, y, r, paint)
-                }
-            }
-        }
-        override fun setAlpha(alpha: Int) { paint.alpha = alpha }
-        override fun setColorFilter(filter: ColorFilter?) { paint.colorFilter = filter }
-        @Deprecated("Required by Drawable") override fun getOpacity() = PixelFormat.TRANSLUCENT
-    }
-
-    /** Thin bar that fills as steps finish; it glides from the previous share to the new one. */
-    private class ProgressLine(context: Context, private val track: Int, private val fill: Int) : View(context) {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private var shown = 0f
-        private var animator: android.animation.ValueAnimator? = null
-        fun show(from: Float, to: Float) {
-            shown = from
-            if (from == to) return
-            animator = android.animation.ValueAnimator.ofFloat(from, to).apply {
-                duration = 450
-                addUpdateListener { shown = it.animatedValue as Float; invalidate() }
-                start()
-            }
-        }
-        override fun onDetachedFromWindow() { animator?.end(); super.onDetachedFromWindow() }
-        override fun onDraw(canvas: Canvas) {
-            val w = width.toFloat(); val h = height.toFloat(); val r = h / 2
-            paint.color = track
-            canvas.drawRoundRect(0f, 0f, w, h, r, r, paint)
-            if (shown <= 0f) return
-            paint.color = fill
-            canvas.drawRoundRect(0f, 0f, maxOf(h, w * shown), h, r, r, paint)
-        }
-    }
-
-    /** Keeps a long step list from pushing the chat off screen. */
-    private class CappedScroll(context: Context, private val maxPx: Int) : ScrollView(context) {
-        override fun onMeasure(widthSpec: Int, heightSpec: Int) =
-            super.onMeasure(widthSpec, MeasureSpec.makeMeasureSpec(maxPx, MeasureSpec.AT_MOST))
+        val dayKey: String, val dayText: String, val style: Style,
+        val container: LinearLayout, val dayLabel: TextView, val bubble: View, val avatar: View?, val footer: TextView,
+    ) {
+        var tail: Boolean? = null
     }
 
     private val dark by lazy { getSharedPreferences("settings", MODE_PRIVATE).getBoolean("dark", false) }
     private val c by lazy { Palette(dark) }
+    private val avatarArt by lazy { decode(R.drawable.workspace_avatar, dp(44)) }
+    private lateinit var header: FrameLayout
+    private lateinit var title: TextView
     private lateinit var status: TextView
     private lateinit var statusDot: View
     private lateinit var messages: LinearLayout
+    private lateinit var content: LinearLayout
+    private lateinit var typingRow: LinearLayout
     private lateinit var scroll: ScrollView
-    private lateinit var activityCard: LinearLayout
+    private lateinit var taskCard: LinearLayout
     private lateinit var awayCard: LinearLayout
     private lateinit var jump: TextView
     private lateinit var input: EditText
-    private lateinit var urgentChip: TextView
+    private lateinit var urgentBar: LinearLayout
     private lateinit var sendButton: ImageView
     private lateinit var hint: TextView
     private val rows = ArrayList<Row>()
+    private val openedReplies = HashSet<Long>()
     private var welcome: View? = null
-    private var lastActivityKey = ""
+    private var lastTaskKey = ""
     private var lastDotColor = 0
     private var lastRevision = -1L
     private var stickToBottom = true
@@ -135,6 +80,10 @@ class MainActivity : Activity() {
     private var urgentOn = false
     private var tasksExpanded = true
     private var lastProgress = 0f
+    private var compact = false
+    private var tallest = 0
+    private var lastUserAckMs = 0L
+    private var agentRepliedSince = false
     private val clock = SimpleDateFormat("h:mm a", Locale.getDefault())
     private val dayKeyFormat = SimpleDateFormat("yyyyMMdd", Locale.US)
     private val dayTextFormat = SimpleDateFormat("EEE, d MMM", Locale.getDefault())
@@ -149,12 +98,16 @@ class MainActivity : Activity() {
         shape = GradientDrawable.OVAL; setColor(color)
         if (strokeColor != null) setStroke(dp(1), strokeColor)
     }
+    private fun tint(color: Int, alpha: Int) = Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
     private fun label(text: String, size: Float, color: Int = c.ink, bold: Boolean = false) = TextView(this).apply {
         this.text = text; textSize = size; setTextColor(color)
         if (bold) typeface = Typeface.DEFAULT_BOLD
     }
     private fun row() = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
     private fun col() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    private fun icon(kind: IconDrawable.Kind, color: Int, description: String) = ImageView(this).apply {
+        setImageDrawable(IconDrawable(kind, color, dp(2).toFloat())); contentDescription = description
+    }
     private fun show(view: View, visible: Boolean) {
         val wanted = if (visible) View.VISIBLE else View.GONE
         if (view.visibility != wanted) view.visibility = wanted
@@ -165,6 +118,32 @@ class MainActivity : Activity() {
         scaleType = ImageView.ScaleType.CENTER_CROP
         background = bg(c.chip, radius); clipToOutline = true
         contentDescription = description
+    }
+    /** Round portrait with a thin ring, used in the banner and beside replies. */
+    private fun portrait(ring: Int, ringDp: Int, description: String?) = View(this).apply {
+        background = PortraitDrawable(avatarArt, ring, dp(ringDp).toFloat())
+        if (description == null) importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO else contentDescription = description
+    }
+    /** Pictures ship at full size; decode them near the size they are shown at. */
+    private fun decode(resource: Int, wantedPx: Int): Bitmap {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeResource(resources, resource, bounds)
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= wantedPx) sample *= 2
+        return BitmapFactory.decodeResource(resources, resource, BitmapFactory.Options().apply { inSampleSize = sample })
+    }
+    /** Bubbles are fully rounded; the last one of a group gets a small corner pointing at its sender. */
+    private fun bubbleShape(style: Style, tail: Boolean) = GradientDrawable().apply {
+        val round = dp(19).toFloat()
+        val point = dp(5).toFloat()
+        val left = if (style == Style.AGENT && tail) point else round
+        val right = if (style != Style.AGENT && tail) point else round
+        if (style == Style.USER) {
+            orientation = GradientDrawable.Orientation.TL_BR; colors = intArrayOf(c.bubble, c.bubbleEnd)
+        } else {
+            setColor(c.surface); setStroke(dp(1), c.line)
+        }
+        cornerRadii = floatArrayOf(round, round, round, round, right, right, left, left)
     }
 
     private val tick = object : Runnable {
@@ -177,17 +156,18 @@ class MainActivity : Activity() {
             val presence = ChatUi.presence(now, lastSeen, ChatService.agentState)
             val present = presence == ChatUi.Presence.WORKING || presence == ChatUi.Presence.LISTENING
             setText(status, ChatUi.headerStatus(online, ChatService.state, presence, now, lastSeen, unread))
-            val dotColor = if (!online) c.muted else if (present) c.online else c.away
+            val dotColor = if (!online) Color.rgb(214, 200, 205) else if (present) Color.rgb(127, 224, 174) else Color.rgb(240, 196, 110)
             if (dotColor != lastDotColor) { lastDotColor = dotColor; statusDot.background = oval(dotColor) }
             // The picture card appears only when messages are waiting for an agent that is not there.
             val waitingForNobody = online && !present && unread > 0
             show(awayCard, waitingForNobody)
-            show(hint, !waitingForNobody)
+            show(hint, !waitingForNobody && !compact)
             setText(hint, ChatUi.composerHint(online, presence))
             if (inbox != null && inbox.revision != lastRevision) {
                 lastRevision = inbox.revision; render(inbox)
             }
-            renderActivity(online && presence == ChatUi.Presence.WORKING)
+            show(typingRow, online && ChatUi.replyComing(now, presence, lastUserAckMs, agentRepliedSince))
+            renderTasks(online && presence == ChatUi.Presence.WORKING)
             handler.postDelayed(this, 850)
         }
     }
@@ -195,38 +175,22 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         tasksExpanded = getSharedPreferences("settings", MODE_PRIVATE).getBoolean("steps_open", true)
-        window.statusBarColor = c.canvas
-        window.navigationBarColor = c.canvas
-        window.decorView.systemUiVisibility = if (dark) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
-        val root = col().apply { setBackgroundColor(c.canvas) }
-
-        val head = row().apply { setPadding(dp(16), dp(10), dp(8), dp(10)) }
-        head.addView(picture(R.drawable.workspace_avatar, 12, "Workspace assistant avatar"), LinearLayout.LayoutParams(dp(40), dp(40)))
-        val titles = col().apply { setPadding(dp(12), 0, 0, 0) }
-        titles.addView(label("Blossom Bridge", 18f, c.ink, true).apply { typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD) })
-        val statusLine = row()
-        statusDot = View(this).apply { background = oval(c.muted) }
-        statusLine.addView(statusDot, LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(6) })
-        status = label("Starting…", 12f, c.muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
-        statusLine.addView(status, LinearLayout.LayoutParams(0, -2, 1f))
-        titles.addView(statusLine)
-        head.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
-        head.addView(label("⋯", 26f, c.muted, true).apply {
-            gravity = Gravity.CENTER; contentDescription = "Menu"
-            setOnClickListener { showMenu(it) }
-        }, LinearLayout.LayoutParams(dp(48), dp(48)))
-        root.addView(head)
-        root.addView(View(this).apply { setBackgroundColor(c.line) }, LinearLayout.LayoutParams(-1, dp(1)))
-
-        activityCard = col().apply { visibility = View.GONE }
-        root.addView(activityCard)
+        window.navigationBarColor = c.canvasEnd
+        val root = col().apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(c.canvas, c.canvasEnd))
+        }
+        root.addView(buildHeader(), LinearLayout.LayoutParams(-1, dp(HEADER_DP)))
 
         val chat = FrameLayout(this)
         scroll = ScrollView(this).apply { clipToPadding = false; isFillViewport = true }
-        messages = col().apply { setPadding(dp(16), dp(16), dp(16), dp(10)) }
-        scroll.addView(messages)
+        content = col().apply { setPadding(dp(12), dp(14), dp(12), dp(8)) }
+        messages = col()
+        content.addView(messages, LinearLayout.LayoutParams(-1, -2))
+        typingRow = buildTypingRow()
+        content.addView(typingRow, LinearLayout.LayoutParams(-1, -2))
+        scroll.addView(content)
         chat.addView(scroll, FrameLayout.LayoutParams(-1, -1))
-        jump = label("Jump to latest", 13f, c.ink, true).apply {
+        jump = label("Jump to latest", 13f, c.accent, true).apply {
             background = bg(c.surface, 18, true); elevation = dp(3).toFloat()
             setPadding(dp(16), dp(8), dp(16), dp(8)); visibility = View.GONE
             setOnClickListener { unseenReplies = 0; stickToBottom = true; scrollToEnd(); updateJump() }
@@ -236,78 +200,40 @@ class MainActivity : Activity() {
         // Follow the newest message when content grows or the keyboard resizes the list,
         // unless the reader has scrolled away to read older messages.
         scroll.setOnScrollChangeListener { _, _, _, _, _ ->
-            stickToBottom = messages.height - scroll.height - scroll.scrollY <= dp(24)
+            stickToBottom = content.height - scroll.height - scroll.scrollY <= dp(24)
             if (stickToBottom) unseenReplies = 0
             updateJump()
         }
         val follow = View.OnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
             if (bottom - top != oldBottom - oldTop && stickToBottom) scroll.post { scrollToEnd() }
         }
-        messages.addOnLayoutChangeListener(follow)
+        content.addOnLayoutChangeListener(follow)
         scroll.addOnLayoutChangeListener(follow)
 
         awayCard = row().apply {
-            background = bg(c.accentSoft, 14); setPadding(dp(8), dp(7), dp(12), dp(7)); visibility = View.GONE
+            background = bg(c.surface, 16, true); setPadding(dp(8), dp(7), dp(12), dp(7)); visibility = View.GONE
         }
-        awayCard.addView(picture(R.drawable.workspace_avatar, 9, "Assistant is away"), LinearLayout.LayoutParams(dp(30), dp(30)))
+        awayCard.addView(portrait(c.line, 1, "Assistant is away"), LinearLayout.LayoutParams(dp(32), dp(32)))
         awayCard.addView(label("No agent is listening right now. Your messages are saved; say resume in Arena.", 12.5f, c.ink).apply {
             setPadding(dp(10), 0, 0, 0)
         }, LinearLayout.LayoutParams(0, -2, 1f))
         root.addView(awayCard, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), dp(4), dp(12), dp(2)) })
 
-        val compose = col().apply {
-            background = bg(c.surface, 24, true)
-            setPadding(dp(10), dp(6), dp(8), dp(8))
-        }
-        input = EditText(this).apply {
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
-                InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
-            hint = "Reply to your agent"; textSize = 16f
-            setTextColor(c.ink); setHintTextColor(c.muted); background = null
-            highlightColor = c.accentSoft
-            textCursorDrawable?.setTint(c.accent)
-            gravity = Gravity.TOP or Gravity.START
-            setPadding(dp(6), dp(8), dp(6), dp(6))
-            minHeight = dp(42); maxLines = 6
-            filters = arrayOf(InputFilter.LengthFilter(2000))
-            imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
-            addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-                override fun afterTextChanged(s: Editable?) { updateComposer() }
-            })
-        }
-        compose.addView(input, LinearLayout.LayoutParams(-1, -2))
-        val controls = row()
-        controls.addView(label("+", 22f, c.muted).apply {
-            gravity = Gravity.CENTER; background = oval(c.surface, c.line); contentDescription = "Attach a file"
-            includeFontPadding = false
-            setOnClickListener {
-                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }, 27)
-            }
-        }, LinearLayout.LayoutParams(dp(40), dp(40)))
-        // Urgent is a switch for the next message; tapping it never sends or moves focus.
-        urgentChip = label("Urgent", 13f, c.muted).apply {
-            gravity = Gravity.CENTER; setPadding(dp(14), 0, dp(14), 0)
-            setOnClickListener { urgentOn = !urgentOn; updateComposer() }
-        }
-        controls.addView(urgentChip, LinearLayout.LayoutParams(-2, dp(36)).apply { marginStart = dp(8) })
-        controls.addView(View(this), LinearLayout.LayoutParams(0, 0, 1f))
-        sendButton = ImageView(this).apply {
-            setImageDrawable(ArrowDrawable(c.onAccent, dp(2).toFloat()))
-            background = oval(c.accent); contentDescription = "Send message"
-            setOnClickListener { send() }
-        }
-        controls.addView(sendButton, LinearLayout.LayoutParams(dp(40), dp(40)))
-        compose.addView(controls, LinearLayout.LayoutParams(-1, -2))
-        root.addView(compose, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), dp(4), dp(12), dp(4)) })
+        // The task bar sits right above the typing box, where the eye already is.
+        taskCard = col().apply { visibility = View.GONE }
+        root.addView(taskCard)
 
+        root.addView(buildComposer(), LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), dp(4), dp(12), dp(4)) })
         hint = label("", 11f, c.muted).apply { gravity = Gravity.CENTER; setPadding(dp(16), dp(2), dp(16), 0) }
         root.addView(hint, LinearLayout.LayoutParams(-1, -2))
         root.addView(View(this), LinearLayout.LayoutParams(-1, dp(8)))
+        // When the keyboard takes half the screen, the banner and the step list give their room to the chat.
+        root.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
+            val height = bottom - top
+            if (height > tallest) tallest = height
+            val keyboardOpen = tallest - height > dp(140)
+            if (keyboardOpen != compact) root.post { setCompact(keyboardOpen) }
+        }
         setContentView(root)
 
         input.setText(getSharedPreferences("settings", MODE_PRIVATE).getString("draft", ""))
@@ -317,25 +243,166 @@ class MainActivity : Activity() {
         if (ChatService.state == "Stopped") startForegroundService(Intent(this, ChatService::class.java))
     }
 
+    private fun buildHeader(): View {
+        header = FrameLayout(this).apply {
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    // The shape starts above the view, so only the bottom corners end up rounded.
+                    val radius = dp(24)
+                    outline.setRoundRect(0, -radius, view.width, view.height, radius.toFloat())
+                }
+            }
+            clipToOutline = true
+            setBackgroundColor(c.header)
+        }
+        val art = decode(R.drawable.character_banner, resources.displayMetrics.widthPixels)
+        header.addView(FocusCropImage(this, .5f, BANNER_FOCUS_Y).apply {
+            setImageBitmap(art)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, FrameLayout.LayoutParams(-1, -1))
+        // The picture stays bright at the top and darkens toward the title. Night mode dims all of it.
+        header.addView(View(this).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(tint(c.header, if (dark) BANNER_NIGHT_DIM else 0), tint(c.header, if (dark) 150 else 70), tint(c.header, 205)),
+            )
+        }, FrameLayout.LayoutParams(-1, -1))
+        // The system bar takes the colour of the sky at the top of the picture, and a short fade hides the seam.
+        val sky = bannerSky(art)
+        window.statusBarColor = sky
+        val lightSky = Color.luminance(sky) > .5f
+        window.decorView.systemUiVisibility = (if (lightSky) View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR else 0) or
+            (if (dark) 0 else View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR)
+        header.addView(View(this).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(sky, tint(sky, 0)))
+        }, FrameLayout.LayoutParams(-1, dp(14)))
+
+        val bar = row().apply { gravity = Gravity.BOTTOM; setPadding(dp(14), 0, dp(2), dp(9)) }
+        bar.addView(portrait(Color.WHITE, 2, "Workspace assistant avatar"), LinearLayout.LayoutParams(dp(44), dp(44)))
+        val titles = col().apply { setPadding(dp(11), 0, 0, 0) }
+        title = label("Blossom Bridge", 18f, Color.WHITE, true).apply {
+            includeFontPadding = false
+            setShadowLayer(dp(3).toFloat(), 0f, dp(1).toFloat(), Color.argb(140, 0, 0, 0))
+        }
+        titles.addView(title)
+        val pill = row().apply {
+            background = bg(Color.argb(if (dark) 46 else 62, 255, 255, 255), 11); setPadding(dp(8), dp(3), dp(10), dp(3))
+        }
+        statusDot = View(this).apply { background = oval(Color.rgb(214, 200, 205)) }
+        pill.addView(statusDot, LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginEnd = dp(6) })
+        status = label("Starting…", 11.5f, Color.WHITE).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        pill.addView(status)
+        titles.addView(pill, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) })
+        bar.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
+        bar.addView(icon(IconDrawable.Kind.MENU, Color.WHITE, "Menu").apply { setOnClickListener { showMenu(it) } },
+            LinearLayout.LayoutParams(dp(48), dp(44)))
+        header.addView(bar, FrameLayout.LayoutParams(-1, -1))
+        return header
+    }
+
+    /** Average colour of the strip of banner that touches the system bar, dimmed the same way at night. */
+    private fun bannerSky(art: Bitmap): Int {
+        val y = (art.height * .05f).toInt().coerceIn(0, art.height - 1)
+        var red = 0; var green = 0; var blue = 0
+        val samples = 24
+        for (i in 0 until samples) {
+            val pixel = art.getPixel((art.width - 1) * i / (samples - 1), y)
+            red += Color.red(pixel); green += Color.green(pixel); blue += Color.blue(pixel)
+        }
+        val dim = if (dark) BANNER_NIGHT_DIM / 255f else 0f
+        fun mix(sum: Int, shade: Int) = (sum / samples * (1 - dim) + shade * dim).toInt()
+        return Color.rgb(mix(red, Color.red(c.header)), mix(green, Color.green(c.header)), mix(blue, Color.blue(c.header)))
+    }
+
+    private fun buildTypingRow(): LinearLayout {
+        val line = row().apply { gravity = Gravity.BOTTOM; visibility = View.GONE; setPadding(0, 0, 0, dp(12)) }
+        line.addView(portrait(c.line, 1, null), LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(8) })
+        val bubble = row().apply { background = bubbleShape(Style.AGENT, true); setPadding(dp(14), dp(10), dp(14), dp(10)) }
+        bubble.addView(TypingDots(this, c.accent), LinearLayout.LayoutParams(dp(30), dp(14)))
+        bubble.addView(label("Read · working on a reply", 12.5f, c.muted).apply { setPadding(dp(10), 0, 0, 0) })
+        line.addView(bubble)
+        line.contentDescription = "Your agent read your message and is working on a reply"
+        return line
+    }
+
+    private fun buildComposer(): View {
+        val compose = col().apply {
+            background = bg(c.surface, 26, true); elevation = dp(2).toFloat()
+            setPadding(dp(6), dp(5), dp(6), dp(5))
+        }
+        // Urgent is a switch for the next message; turning it on or off never sends or moves focus.
+        urgentBar = row().apply {
+            background = bg(c.accentSoft, 16); setPadding(dp(12), 0, dp(2), 0); visibility = View.GONE
+        }
+        urgentBar.addView(View(this).apply { background = oval(c.accent) }, LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginEnd = dp(8) })
+        urgentBar.addView(label("Urgent: the next message is marked urgent", 12.5f, c.accent, true).apply {
+            maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        urgentBar.addView(icon(IconDrawable.Kind.CLOSE, c.accent, "Remove the urgent mark").apply {
+            setOnClickListener { urgentOn = false; updateComposer() }
+        }, LinearLayout.LayoutParams(dp(36), dp(36)))
+        compose.addView(urgentBar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
+
+        val line = row().apply { gravity = Gravity.BOTTOM }
+        line.addView(icon(IconDrawable.Kind.PLUS, c.accent, "Attach a file or mark urgent").apply {
+            background = oval(c.accentSoft)
+            setOnClickListener { showAddMenu(it) }
+        }, LinearLayout.LayoutParams(dp(40), dp(40)).apply { bottomMargin = dp(1) })
+        input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
+            hint = "Reply to your agent"; textSize = 16f
+            setTextColor(c.ink); setHintTextColor(c.muted); background = null
+            highlightColor = c.accentSoft
+            textCursorDrawable?.setTint(c.accent)
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            setPadding(dp(10), dp(9), dp(8), dp(9))
+            minHeight = dp(42); maxLines = 6
+            filters = arrayOf(InputFilter.LengthFilter(2000))
+            imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: Editable?) { updateComposer() }
+            })
+        }
+        line.addView(input, LinearLayout.LayoutParams(0, -2, 1f))
+        sendButton = icon(IconDrawable.Kind.SEND, Color.WHITE, "Send message").apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(c.bubble, c.bubbleEnd)).apply { shape = GradientDrawable.OVAL }
+            setOnClickListener { send() }
+        }
+        line.addView(sendButton, LinearLayout.LayoutParams(dp(40), dp(40)).apply { bottomMargin = dp(1) })
+        compose.addView(line, LinearLayout.LayoutParams(-1, -2))
+        return compose
+    }
+
+    private fun setCompact(on: Boolean) {
+        if (on == compact || isDestroyed) return
+        compact = on
+        header.layoutParams = header.layoutParams.apply { height = dp(if (on) HEADER_COMPACT_DP else HEADER_DP) }
+        show(hint, !on && awayCard.visibility != View.VISIBLE)
+        // Force the task bar to redraw without its step list (or with it again).
+        val key = lastTaskKey
+        lastTaskKey = ""
+        renderTasks(key.startsWith("true"))
+    }
+
     private fun updateComposer() {
         val ready = input.text.toString().isNotBlank()
         sendButton.alpha = if (ready) 1f else .4f
-        urgentChip.background = if (urgentOn) bg(c.accentSoft, 18) else bg(c.surface, 18, true)
-        urgentChip.setTextColor(if (urgentOn) c.accent else c.muted)
-        urgentChip.typeface = if (urgentOn) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-        urgentChip.contentDescription = if (urgentOn) "Urgent is on for the next message" else "Mark the next message urgent"
+        show(urgentBar, urgentOn)
     }
-    private fun scrollToEnd() = scroll.scrollTo(0, messages.bottom)
+    private fun scrollToEnd() = scroll.scrollTo(0, content.bottom)
     private fun updateJump() {
         show(jump, !stickToBottom && rows.isNotEmpty())
         setText(jump, when (unseenReplies) { 0 -> "Jump to latest"; 1 -> "1 new reply"; else -> "$unseenReplies new replies" })
     }
-    private fun copyOnLongPress(view: View, text: String) = view.setOnLongClickListener {
+    private fun copy(text: String, done: String) {
         (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager)
             .setPrimaryClip(ClipData.newPlainText("Chat message", text))
-        Toast.makeText(this, "Message copied", Toast.LENGTH_SHORT).show()
-        true
+        Toast.makeText(this, done, Toast.LENGTH_SHORT).show()
     }
+    private fun copyOnLongPress(view: View, text: String) = view.setOnLongClickListener { copy(text, "Message copied"); true }
 
     private fun buildWelcome(): View {
         val card = col().apply { background = bg(c.surface, 22, true); clipToOutline = true }
@@ -354,10 +421,10 @@ class MainActivity : Activity() {
     }
 
     private fun attachmentCard(attachment: ChatUi.Attachment): View {
-        val card = row().apply { background = bg(c.bubble, 18); setPadding(dp(8), dp(8), dp(16), dp(8)) }
+        val card = row().apply { setPadding(dp(8), dp(8), dp(16), dp(8)) }
         val kind = ChatUi.fileKind(attachment.name)
-        val tile = FrameLayout(this).apply { background = bg(c.surface, 12, true); clipToOutline = true }
-        tile.addView(label(ChatUi.fileBadge(attachment.name), 11f, c.muted, true).apply { gravity = Gravity.CENTER }, FrameLayout.LayoutParams(-1, -1))
+        val tile = FrameLayout(this).apply { background = bg(c.chip, 13); clipToOutline = true }
+        tile.addView(label(ChatUi.fileBadge(attachment.name), 11f, c.accent, true).apply { gravity = Gravity.CENTER }, FrameLayout.LayoutParams(-1, -1))
         val preview = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
         tile.addView(preview, FrameLayout.LayoutParams(-1, -1))
         card.addView(tile, LinearLayout.LayoutParams(dp(56), dp(56)))
@@ -377,36 +444,136 @@ class MainActivity : Activity() {
         return card
     }
 
+    /** One paragraph or list line of a reply, with bold and inline code applied and links tappable. */
+    private fun richLine(spans: List<RichText.Span>, copyText: String) = label("", 15.5f).apply {
+        val styled = SpannableStringBuilder()
+        spans.forEach { span ->
+            val start = styled.length
+            styled.append(span.text)
+            if (span.bold) styled.setSpan(StyleSpan(Typeface.BOLD), start, styled.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            if (span.code) {
+                styled.setSpan(TypefaceSpan("monospace"), start, styled.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                styled.setSpan(BackgroundColorSpan(c.chip), start, styled.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                styled.setSpan(RelativeSizeSpan(.9f), start, styled.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+        }
+        setLineSpacing(0f, 1.2f); setLinkTextColor(c.link)
+        ChatUi.setLinkedText(this, styled)
+        copyOnLongPress(this, copyText)
+    }
+
+    private fun codeBox(block: RichText.Code): View {
+        val box = col().apply { background = bg(c.code, 12); clipToOutline = true }
+        val head = row().apply { setBackgroundColor(c.codeHead); setPadding(dp(12), 0, dp(2), 0) }
+        head.addView(label(block.language.ifEmpty { "code" }, 11.5f, c.codeMuted), LinearLayout.LayoutParams(0, -2, 1f))
+        head.addView(label("Copy", 12.5f, c.codeInk, true).apply {
+            gravity = Gravity.CENTER; setPadding(dp(12), 0, dp(12), 0); minHeight = dp(34)
+            contentDescription = "Copy this code"
+            setOnClickListener { copy(block.code, "Code copied") }
+        })
+        box.addView(head, LinearLayout.LayoutParams(-1, -2))
+        val code = label(block.code, 12.5f, c.codeInk).apply {
+            typeface = Typeface.MONOSPACE; setLineSpacing(0f, 1.15f)
+            setPadding(dp(12), dp(9), dp(14), dp(11)); setTextIsSelectable(false)
+        }
+        box.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(code) },
+            LinearLayout.LayoutParams(-1, -2))
+        return box
+    }
+
+    /** A reply drawn from its formatting blocks: paragraphs, list lines and code boxes. */
+    private fun richBody(text: String): LinearLayout {
+        val body = col()
+        val copyText = RichText.plain(text)
+        var previous: RichText.Block? = null
+        RichText.parse(text).forEach { block ->
+            val view: View = when (block) {
+                is RichText.Paragraph -> richLine(block.spans, copyText)
+                is RichText.Item -> row().apply {
+                    gravity = Gravity.TOP
+                    addView(label(block.marker, 15.5f, c.accent, true).apply { minWidth = dp(22); setLineSpacing(0f, 1.2f) })
+                    addView(richLine(block.spans, copyText))
+                }
+                is RichText.Code -> codeBox(block)
+            }
+            // List lines sit closer together than paragraphs.
+            val gap = if (previous == null) 0 else if (block is RichText.Item && previous is RichText.Item) 3 else 8
+            body.addView(view, LinearLayout.LayoutParams(if (block is RichText.Code) -1 else -2, -2).apply { topMargin = dp(gap) })
+            previous = block
+        }
+        return body
+    }
+
+    private fun agentBubble(id: Long, text: String, bubble: LinearLayout) {
+        val body = richBody(text)
+        if (!ChatUi.shouldFold(text)) { bubble.addView(body); return }
+        val fold = FoldLayout(this, dp(210))
+        fold.addView(body, FrameLayout.LayoutParams(-1, -2))
+        val fade = View(this).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(tint(c.surface, 0), c.surface))
+        }
+        fold.addView(fade, FrameLayout.LayoutParams(-1, dp(52), Gravity.BOTTOM))
+        val toggle = label("", 13f, c.accent, true).apply { setPadding(0, dp(8), dp(12), dp(2)) }
+        fun setOpen(open: Boolean) {
+            fold.folded = !open
+            show(fade, !open)
+            toggle.text = if (open) "Show less" else "Show more"
+        }
+        setOpen(id in openedReplies)
+        toggle.setOnClickListener {
+            val open = id !in openedReplies
+            if (open) openedReplies += id else openedReplies -= id
+            // Opening a long reply must not fling the reader to its end.
+            stickToBottom = false
+            setOpen(open)
+            updateJump()
+        }
+        bubble.addView(fold, LinearLayout.LayoutParams(-1, -2))
+        bubble.addView(toggle)
+    }
+
     private fun buildRow(m: JSONObject): Row {
+        val id = m.getLong("id")
         val agent = m.getString("from") == "agent"
         val text = m.getString("text")
         val time = Date(m.getLong("time_ms"))
         val container = col()
-        val dayLabel = label("", 12f, c.muted).apply { gravity = Gravity.CENTER; setPadding(0, dp(6), 0, dp(14)); visibility = View.GONE }
-        container.addView(dayLabel, LinearLayout.LayoutParams(-1, -2))
+        val dayLabel = label("", 11.5f, c.muted, true).apply {
+            background = bg(c.chip, 12); setPadding(dp(12), dp(4), dp(12), dp(4)); visibility = View.GONE
+        }
+        container.addView(dayLabel, LinearLayout.LayoutParams(-2, -2).apply {
+            gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(2); bottomMargin = dp(14)
+        })
         val attachment = if (agent) null else ChatUi.parseAttachment(text)
-        val body: View = when {
-            attachment != null -> attachmentCard(attachment)
-            agent -> label("", 16f).apply {
-                typeface = Typeface.SERIF; setLineSpacing(0f, 1.25f); setLinkTextColor(c.link)
-                ChatUi.setLinkedText(this, text); copyOnLongPress(this, text)
+        val style = if (attachment != null) Style.CARD else if (agent) Style.AGENT else Style.USER
+        val bubble = BoundedColumn(this, (resources.displayMetrics.widthPixels * .8f).toInt())
+        when (style) {
+            Style.CARD -> bubble.addView(attachmentCard(attachment!!))
+            Style.AGENT -> {
+                bubble.setPadding(dp(14), dp(10), dp(14), dp(11))
+                agentBubble(id, text, bubble)
             }
-            else -> label("", 15.5f).apply {
-                background = bg(c.bubble, 18); setPadding(dp(14), dp(9), dp(14), dp(10))
-                maxWidth = (resources.displayMetrics.widthPixels * .8f).toInt(); setLinkTextColor(c.link)
-                ChatUi.setLinkedText(this, text); copyOnLongPress(this, text)
+            Style.USER -> {
+                bubble.setPadding(dp(14), dp(9), dp(14), dp(10))
+                bubble.addView(label("", 15.5f, c.onBubble).apply {
+                    setLineSpacing(0f, 1.15f); setLinkTextColor(c.onBubble)
+                    ChatUi.setLinkedText(this, text); copyOnLongPress(this, text)
+                })
             }
         }
-        val line = row().apply { gravity = if (agent) Gravity.START else Gravity.END }
-        line.addView(body, LinearLayout.LayoutParams(if (agent) -1 else -2, -2))
+        val line = row().apply { gravity = Gravity.BOTTOM or if (agent) Gravity.START else Gravity.END }
+        val avatar = if (agent) portrait(c.line, 1, null) else null
+        if (avatar != null) line.addView(avatar, LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(8) })
+        line.addView(bubble, LinearLayout.LayoutParams(-2, -2))
         container.addView(line, LinearLayout.LayoutParams(-1, -2))
         val footer = label("", 11f, c.muted).apply {
-            gravity = if (agent) Gravity.START else Gravity.END; setPadding(dp(2), dp(4), dp(2), 0)
+            gravity = if (agent) Gravity.START else Gravity.END
+            setPadding(dp(if (agent) 40 else 4), dp(4), dp(4), 0)
         }
         container.addView(footer, LinearLayout.LayoutParams(-1, -2))
         return Row(
-            m.getLong("id"), agent, time.time, m.optBoolean("urgent"), m.optBoolean("acknowledged"),
-            dayKeyFormat.format(time), dayTextFormat.format(time), container, dayLabel, footer,
+            id, agent, time.time, m.optBoolean("urgent"), m.optBoolean("acknowledged"),
+            dayKeyFormat.format(time), dayTextFormat.format(time), style, container, dayLabel, bubble, avatar, footer,
         )
     }
 
@@ -433,7 +600,13 @@ class MainActivity : Activity() {
                 })
                 r.footer.setTextColor(if (r.urgent && !r.agent) c.accent else c.muted)
             }
-            val gap = dp(if (!grouped) 18 else if (r.agent) 10 else 3)
+            // Only the last bubble of a group points at its sender and carries the portrait.
+            if (r.tail != !grouped) {
+                r.tail = !grouped
+                r.bubble.background = bubbleShape(r.style, !grouped)
+                r.avatar?.visibility = if (grouped) View.INVISIBLE else View.VISIBLE
+            }
+            val gap = dp(if (grouped) 3 else 14)
             val params = r.container.layoutParams as LinearLayout.LayoutParams
             if (params.bottomMargin != gap) { params.bottomMargin = gap; r.container.layoutParams = params }
         }
@@ -445,6 +618,8 @@ class MainActivity : Activity() {
         // Normal updates only append or change read state. Anything else (old messages trimmed) rebuilds.
         val appendOnly = rows.size <= count && rows.indices.all { rows[it].id == data.getJSONObject(it).getLong("id") }
         if (!appendOnly) { messages.removeAllViews(); rows.clear(); welcome = null }
+        lastUserAckMs = 0L
+        agentRepliedSince = false
         if (count == 0) {
             if (welcome == null) welcome = buildWelcome().also { messages.addView(it) }
             updateJump()
@@ -459,14 +634,25 @@ class MainActivity : Activity() {
             if (row.agent) newReplies++
         }
         for (i in 0 until count) rows[i].acknowledged = data.getJSONObject(i).optBoolean("acknowledged")
+        // "Reply on the way" looks at your newest message: when it was read and whether an answer followed.
+        for (i in count - 1 downTo 0) {
+            val m = data.getJSONObject(i)
+            if (m.getString("from") == "agent") { agentRepliedSince = true; continue }
+            if (m.optBoolean("acknowledged")) lastUserAckMs = m.optLong("ack_ms")
+            break
+        }
         refreshRows()
         if (!stickToBottom) unseenReplies += newReplies
         updateJump()
     }
 
-    private fun showMenu(anchor: View) {
+    private fun popup(anchor: View, gravity: Int): PopupMenu {
         val themed = ContextThemeWrapper(this, if (dark) android.R.style.Theme_DeviceDefault else android.R.style.Theme_DeviceDefault_Light)
-        PopupMenu(themed, anchor, Gravity.END).apply {
+        return PopupMenu(themed, anchor, gravity)
+    }
+
+    private fun showMenu(anchor: View) {
+        popup(anchor, Gravity.END).apply {
             menu.add(0, 1, 0, "Settings")
             menu.add(0, 2, 1, if (dark) "Light mode" else "Dark mode")
             setOnMenuItemClickListener { item ->
@@ -483,49 +669,72 @@ class MainActivity : Activity() {
         }.show()
     }
 
-    private fun renderActivity(working: Boolean) {
+    private fun showAddMenu(anchor: View) {
+        popup(anchor, Gravity.START).apply {
+            menu.add(0, 1, 0, "Attach a file")
+            menu.add(0, 2, 1, if (urgentOn) "Remove the urgent mark" else "Mark the next message urgent")
+            setOnMenuItemClickListener { item ->
+                when (item.itemId) {
+                    1 -> startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }, 27)
+                    2 -> { urgentOn = !urgentOn; updateComposer() }
+                }
+                true
+            }
+        }.show()
+    }
+
+    /** Task bar above the typing box: a progress ring, the current step, what comes next, and the step list on tap. */
+    private fun renderTasks(working: Boolean) {
         val tasks = if (working) ChatService.agentTasks else emptyList()
-        val key = "$working:${ChatService.agentMessage}:$tasksExpanded:$tasks"
-        if (key == lastActivityKey) return
-        lastActivityKey = key
-        activityCard.removeAllViews()
-        show(activityCard, working)
-        if (!working) return
-        val summary = ChatService.agentMessage.ifBlank {
-            tasks.firstOrNull { it.state == "active" }?.text ?: "Working on your request"
-        }
-        val panel = col().apply { background = bg(c.chip, 14) }
-        val head = row().apply { setPadding(dp(7), dp(6), dp(12), dp(6)) }
-        head.addView(picture(R.drawable.character_working_small, 9, "Assistant working"), LinearLayout.LayoutParams(dp(30), dp(30)))
-        head.addView(label(summary, 13f, c.ink).apply {
-            maxLines = 1; ellipsize = TextUtils.TruncateAt.END; setPadding(dp(10), 0, dp(8), 0)
-        }, LinearLayout.LayoutParams(0, -2, 1f))
+        val key = "$working:${ChatService.agentMessage}:$tasksExpanded:$compact:$tasks"
+        if (key == lastTaskKey) return
+        lastTaskKey = key
+        taskCard.removeAllViews()
+        show(taskCard, working)
+        if (!working) { lastProgress = 0f; return }
+        val headline = ChatUi.taskHeadline(tasks, ChatService.agentMessage)
+        val panel = col().apply { background = bg(c.surface, 18, true); elevation = dp(2).toFloat(); clipToOutline = true }
+        val head = row().apply { setPadding(dp(10), dp(8), dp(6), dp(8)) }
         if (tasks.isNotEmpty()) {
-            head.addView(label("${ChatUi.taskProgress(tasks)} · ${if (tasksExpanded) "Hide" else "Steps"}", 12f, c.muted, true))
+            val done = tasks.count { it.state == "done" }
+            val share = done / tasks.size.toFloat()
+            head.addView(ProgressRing(this, c.chip, c.accent, c.ink).apply {
+                contentDescription = "$done of ${tasks.size} steps done"
+                show(lastProgress, share, ChatUi.taskProgress(tasks))
+            }, LinearLayout.LayoutParams(dp(42), dp(42)))
+            lastProgress = share
+        } else {
+            lastProgress = 0f
+            head.addView(picture(R.drawable.character_working_small, 21, "Assistant working"), LinearLayout.LayoutParams(dp(42), dp(42)))
+        }
+        val words = col().apply { setPadding(dp(11), 0, dp(4), 0) }
+        words.addView(label(headline.label, 10.5f, c.accent, true).apply { letterSpacing = .08f })
+        words.addView(label(headline.title, 14.5f, c.ink, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+        if (headline.detail.isNotEmpty()) {
+            words.addView(label(headline.detail, 12.5f, c.muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+        }
+        head.addView(words, LinearLayout.LayoutParams(0, -2, 1f))
+        head.contentDescription = "Agent working: ${headline.title}"
+        val listShown = tasks.isNotEmpty() && tasksExpanded && !compact
+        if (tasks.isNotEmpty()) {
+            head.addView(icon(if (listShown) IconDrawable.Kind.DOWN else IconDrawable.Kind.UP, c.muted, if (listShown) "Hide steps" else "Show steps"),
+                LinearLayout.LayoutParams(dp(36), dp(36)))
             head.setOnClickListener {
                 tasksExpanded = !tasksExpanded
                 getSharedPreferences("settings", MODE_PRIVATE).edit().putBoolean("steps_open", tasksExpanded).apply()
-                renderActivity(true)
+                renderTasks(true)
             }
         }
-        head.contentDescription = "Agent working: $summary"
-        panel.addView(head)
-        if (tasks.isNotEmpty()) {
-            val share = tasks.count { it.state == "done" } / tasks.size.toFloat()
-            val bar = ProgressLine(this, c.line, c.online).apply {
-                contentDescription = "${ChatUi.taskProgress(tasks).replace("/", " of ")} steps done"
-                show(lastProgress, share)
-            }
-            lastProgress = share
-            panel.addView(bar, LinearLayout.LayoutParams(-1, dp(4)).apply { setMargins(dp(12), dp(2), dp(12), dp(9)) })
-        } else lastProgress = 0f
-        if (tasks.isNotEmpty() && tasksExpanded) {
-            val list = col().apply { setPadding(dp(13), 0, dp(14), dp(8)) }
+        if (listShown) {
+            val list = col().apply { setPadding(dp(14), dp(6), dp(14), dp(4)) }
             var current: View? = null
             tasks.forEach { task ->
                 val item = row().apply { setPadding(0, dp(5), 0, dp(5)) }
                 val marker = View(this).apply {
-                    background = StepDrawable(task.state, c.online, c.accent, c.muted, c.chip, dp(2).toFloat() * .8f)
+                    background = StepDrawable(task.state, c.online, c.accent, c.muted, c.surface, dp(2).toFloat() * .8f)
                 }
                 item.addView(marker, LinearLayout.LayoutParams(dp(18), dp(18)))
                 item.addView(label(task.text, 13f, if (task.state == "done") c.muted else c.ink, task.state == "active").apply {
@@ -537,11 +746,14 @@ class MainActivity : Activity() {
                 if (task.state == "active" && current == null) current = item
                 list.addView(item)
             }
-            val steps = CappedScroll(this, dp(176)).apply { isVerticalScrollBarEnabled = false; addView(list) }
+            // The list opens upward from the bar: steps first, the summary line stays next to the typing box.
+            val steps = CappedScroll(this, dp(148)).apply { isVerticalScrollBarEnabled = false; addView(list) }
             panel.addView(steps)
+            panel.addView(View(this).apply { setBackgroundColor(c.line) }, LinearLayout.LayoutParams(-1, dp(1)).apply { setMargins(dp(14), dp(2), dp(14), 0) })
             current?.let { item -> steps.post { steps.scrollTo(0, maxOf(0, item.top - dp(56))) } }
         }
-        activityCard.addView(panel, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), dp(8), dp(12), dp(6)) })
+        panel.addView(head)
+        taskCard.addView(panel, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), dp(4), dp(12), dp(4)) })
     }
 
     private fun send() {

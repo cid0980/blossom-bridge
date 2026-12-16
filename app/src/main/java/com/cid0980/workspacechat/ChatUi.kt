@@ -7,21 +7,33 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 
-/** Warm paper palette shared by the chat and settings screens. */
+/** Blossom palette shared by the chat and settings screens: soft pink by day, deep plum at night. */
 class Palette(dark: Boolean) {
-    val canvas = if (dark) Color.rgb(38, 38, 36) else Color.rgb(250, 249, 245)
-    val surface = if (dark) Color.rgb(48, 48, 46) else Color.WHITE
-    val bubble = if (dark) Color.rgb(24, 24, 23) else Color.rgb(240, 238, 230)
-    val chip = if (dark) Color.rgb(58, 57, 53) else Color.rgb(240, 238, 230)
-    val line = if (dark) Color.rgb(64, 63, 59) else Color.rgb(229, 226, 216)
-    val ink = if (dark) Color.rgb(250, 249, 245) else Color.rgb(41, 38, 35)
-    val muted = if (dark) Color.rgb(176, 174, 165) else Color.rgb(115, 114, 108)
-    val accent = if (dark) Color.rgb(224, 138, 146) else Color.rgb(193, 95, 104)
-    val accentSoft = if (dark) Color.rgb(78, 52, 56) else Color.rgb(248, 228, 229)
-    val onAccent = if (dark) Color.rgb(38, 38, 36) else Color.WHITE
-    val link = if (dark) Color.rgb(148, 174, 210) else Color.rgb(72, 104, 150)
-    val online = if (dark) Color.rgb(120, 190, 160) else Color.rgb(47, 125, 95)
-    val away = if (dark) Color.rgb(214, 170, 96) else Color.rgb(176, 122, 36)
+    val canvas = if (dark) Color.rgb(30, 23, 26) else Color.rgb(255, 245, 248)
+    val canvasEnd = if (dark) Color.rgb(37, 27, 31) else Color.rgb(252, 232, 238)
+    /** Shade laid over the lower part of the banner picture so the title stays readable. */
+    val header = if (dark) Color.rgb(30, 18, 23) else Color.rgb(56, 26, 36)
+    /** Agent bubbles, cards and the composer. */
+    val surface = if (dark) Color.rgb(46, 36, 40) else Color.WHITE
+    /** Your bubbles run from [bubble] to [bubbleEnd]; text on them is [onBubble]. */
+    val bubble = if (dark) Color.rgb(172, 70, 97) else Color.rgb(208, 88, 116)
+    val bubbleEnd = if (dark) Color.rgb(147, 56, 80) else Color.rgb(186, 70, 98)
+    val onBubble = Color.WHITE
+    val chip = if (dark) Color.rgb(60, 44, 50) else Color.rgb(253, 230, 236)
+    val line = if (dark) Color.rgb(72, 55, 61) else Color.rgb(243, 208, 217)
+    val ink = if (dark) Color.rgb(248, 237, 240) else Color.rgb(58, 43, 48)
+    val muted = if (dark) Color.rgb(194, 169, 177) else Color.rgb(132, 102, 112)
+    val accent = if (dark) Color.rgb(240, 155, 176) else Color.rgb(198, 80, 107)
+    val accentSoft = if (dark) Color.rgb(76, 48, 58) else Color.rgb(253, 230, 236)
+    val onAccent = if (dark) Color.rgb(42, 26, 32) else Color.WHITE
+    val link = if (dark) Color.rgb(157, 189, 230) else Color.rgb(63, 111, 168)
+    val online = if (dark) Color.rgb(127, 209, 168) else Color.rgb(47, 143, 107)
+    val away = if (dark) Color.rgb(217, 176, 98) else Color.rgb(176, 122, 36)
+    /** Code boxes are dark in both modes so logs read the same everywhere. */
+    val code = if (dark) Color.rgb(22, 16, 19) else Color.rgb(46, 36, 41)
+    val codeHead = if (dark) Color.rgb(38, 29, 33) else Color.rgb(66, 53, 59)
+    val codeInk = Color.rgb(246, 236, 239)
+    val codeMuted = Color.rgb(201, 182, 189)
 }
 
 /** One step of the agent's optional task list. Display only; it is not proof of background work. */
@@ -56,6 +68,9 @@ object ChatUi {
     const val LISTENING_WINDOW_MS = 60_000L
     const val WORKING_WINDOW_MS = 10 * 60_000L
     const val GROUP_WINDOW_MS = 3 * 60_000L
+    const val REPLY_COMING_WINDOW_MS = 3 * 60_000L
+    const val FOLD_CHARS = 700
+    const val FOLD_LINES = 14
 
     private val attachmentPattern =
         Regex("^Attachment: (.+) \\((\\d+) bytes\\)\\. Download with GET /attachments/read\\?id=(\\d+)$")
@@ -148,7 +163,7 @@ object ChatUi {
         nextTimeMs - timeMs in 0..GROUP_WINDOW_MS
 
     /** The link mask must be set before the text: TextView only detects links inside setText. */
-    fun setLinkedText(view: TextView, text: String) {
+    fun setLinkedText(view: TextView, text: CharSequence) {
         view.autoLinkMask = Linkify.WEB_URLS
         view.linksClickable = true
         view.text = text
@@ -156,4 +171,33 @@ object ChatUi {
 
     fun taskProgress(tasks: List<AgentTask>): String =
         if (tasks.isEmpty()) "" else "${tasks.count { it.state == "done" }}/${tasks.size}"
+
+    /** What the task bar says while the agent works: a small label, the current step and what follows. */
+    data class TaskHeadline(val label: String, val title: String, val detail: String)
+
+    fun taskHeadline(tasks: List<AgentTask>, message: String): TaskHeadline {
+        val note = message.trim()
+        if (tasks.isEmpty()) return TaskHeadline("NOW", note.ifEmpty { "Working on your request" }, "")
+        val active = tasks.firstOrNull { it.state == "active" }
+        val next = tasks.firstOrNull { it.state == "pending" }
+        return when {
+            active != null -> TaskHeadline(
+                "NOW", active.text,
+                if (next != null) "Next: ${next.text}" else if (note.isNotEmpty() && note != active.text) note else "Last step",
+            )
+            next != null -> TaskHeadline("NOW", note.ifEmpty { "Getting ready" }, "Next: ${next.text}")
+            else -> TaskHeadline("DONE", note.ifEmpty { "All steps finished" }, "")
+        }
+    }
+
+    /** Long replies start folded so one answer never buries the rest of the chat. */
+    fun shouldFold(text: String): Boolean = text.length > FOLD_CHARS || text.count { it == '\n' } >= FOLD_LINES
+
+    /**
+     * True while the agent has read your newest message and has not answered yet. It is an inference from
+     * the read receipt, so it is only trusted for a few minutes and only while an agent is connected.
+     */
+    fun replyComing(now: Long, presence: Presence, lastUserAckMs: Long, agentRepliedSince: Boolean): Boolean =
+        (presence == Presence.WORKING || presence == Presence.LISTENING) && lastUserAckMs > 0L &&
+            !agentRepliedSince && now - lastUserAckMs in 0..REPLY_COMING_WINDOW_MS
 }

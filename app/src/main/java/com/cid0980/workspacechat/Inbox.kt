@@ -34,7 +34,10 @@ class Inbox(context: Context) {
     @Synchronized fun ack(ids: Set<Long>): Int {
         val found = rows.filter { it.getLong("id") in ids && it.getString("from") == "user" }
         require(found.size == ids.size) { "Unknown message ID" }
-        found.forEach { it.put("acknowledged", true) }; save(); return found.size
+        val now = System.currentTimeMillis()
+        // ack_ms records when the agent first read a message; the chat uses it for "reply on the way".
+        found.filterNot { it.optBoolean("acknowledged") }.forEach { it.put("acknowledged", true).put("ack_ms", now) }
+        save(); return found.size
     }
     @Synchronized fun pending() = rows.count { it.getString("from") == "user" && !it.optBoolean("acknowledged") }
 }

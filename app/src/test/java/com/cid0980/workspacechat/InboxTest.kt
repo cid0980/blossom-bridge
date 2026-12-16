@@ -3,6 +3,7 @@ package com.cid0980.workspacechat
 import android.app.Application
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -51,5 +52,22 @@ class InboxTest {
         }
         assertEquals(1, inbox.pending())
         assertEquals(1, inbox.messages(unreadOnly = true).length())
+    }
+
+    @Test
+    fun firstAcknowledgementRecordsWhenTheMessageWasRead() {
+        val inbox = Inbox(app)
+        val id = inbox.add("user", "Are you there?").getLong("id")
+        assertEquals(0L, inbox.messages().getJSONObject(0).optLong("ack_ms"))
+
+        val before = System.currentTimeMillis()
+        inbox.ack(setOf(id))
+        val readAt = inbox.messages().getJSONObject(0).getLong("ack_ms")
+        assertTrue(readAt >= before)
+
+        // Acknowledging again keeps the first read time.
+        inbox.messages().getJSONObject(0).put("ack_ms", 5L)
+        inbox.ack(setOf(id))
+        assertEquals(5L, Inbox(app).messages().getJSONObject(0).getLong("ack_ms"))
     }
 }

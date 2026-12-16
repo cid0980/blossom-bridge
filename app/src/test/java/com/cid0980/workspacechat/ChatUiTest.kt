@@ -109,4 +109,35 @@ class ChatUiTest {
         assertEquals(ChatUi.NOTIFICATION_PREVIEW_CHARS, long.length)
         assertTrue(long.endsWith("…"))
     }
+
+    @Test
+    fun taskBarNamesTheCurrentStepAndWhatFollows() {
+        val tasks = listOf(AgentTask("Read messages", "done"), AgentTask("Build", "active"), AgentTask("Publish", "pending"))
+        assertEquals(ChatUi.TaskHeadline("NOW", "Build", "Next: Publish"), ChatUi.taskHeadline(tasks, "Compiling"))
+        val last = listOf(AgentTask("Read messages", "done"), AgentTask("Publish", "active"))
+        assertEquals(ChatUi.TaskHeadline("NOW", "Publish", "Uploading the APK"), ChatUi.taskHeadline(last, "Uploading the APK"))
+        assertEquals(ChatUi.TaskHeadline("NOW", "Publish", "Last step"), ChatUi.taskHeadline(last, ""))
+        assertEquals(ChatUi.TaskHeadline("DONE", "All steps finished", ""), ChatUi.taskHeadline(listOf(AgentTask("Build", "done")), ""))
+        assertEquals(ChatUi.TaskHeadline("NOW", "Working on your request", ""), ChatUi.taskHeadline(emptyList(), " "))
+        assertEquals(ChatUi.TaskHeadline("NOW", "Getting ready", "Next: Build"), ChatUi.taskHeadline(listOf(AgentTask("Build", "pending")), ""))
+    }
+
+    @Test
+    fun onlyLongRepliesFold() {
+        assertFalse(ChatUi.shouldFold("Short answer.\nTwo lines."))
+        assertTrue(ChatUi.shouldFold("x".repeat(ChatUi.FOLD_CHARS + 1)))
+        assertTrue(ChatUi.shouldFold("line\n".repeat(ChatUi.FOLD_LINES)))
+    }
+
+    @Test
+    fun replyIsOnTheWayOnlyAfterAReadReceiptWhileAnAgentIsThere() {
+        val readAt = now - 20_000L
+        assertTrue(ChatUi.replyComing(now, ChatUi.Presence.LISTENING, readAt, false))
+        assertTrue(ChatUi.replyComing(now, ChatUi.Presence.WORKING, readAt, false))
+        // Not read yet, already answered, nobody there, or read too long ago.
+        assertFalse(ChatUi.replyComing(now, ChatUi.Presence.WORKING, 0L, false))
+        assertFalse(ChatUi.replyComing(now, ChatUi.Presence.WORKING, readAt, true))
+        assertFalse(ChatUi.replyComing(now, ChatUi.Presence.AWAY, readAt, false))
+        assertFalse(ChatUi.replyComing(now, ChatUi.Presence.WORKING, now - ChatUi.REPLY_COMING_WINDOW_MS - 1, false))
+    }
 }
