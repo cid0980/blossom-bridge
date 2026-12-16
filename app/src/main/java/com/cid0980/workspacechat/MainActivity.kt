@@ -596,8 +596,10 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (getSharedPreferences("settings", MODE_PRIVATE).getBoolean("dark", false) != dark) { recreate(); return }
+        ChatService.chatVisible = true
+        ChatService.chatOpened(this)
         handler.post(tick)
     }
-    override fun onPause() { handler.removeCallbacks(tick); saveDraft(); super.onPause() }
+    override fun onPause() { ChatService.chatVisible = false; handler.removeCallbacks(tick); saveDraft(); super.onPause() }
     override fun onDestroy() { thumbnails.shutdownNow(); super.onDestroy() }
 }

@@ -97,4 +97,16 @@ class ChatUiTest {
         assertEquals(1, view.urls.size)
         assertEquals("https://github.com/cid0980/workspace-live-chat/releases", view.urls[0].url)
     }
+
+    @Test
+    fun notificationShowsWhatTheReplySays() {
+        assertEquals("Build passed.\nAPK is ready.", ChatUi.notificationPreview("  Build passed.  \n\n  APK is ready. "))
+        assertEquals(
+            "Sent a file: report.pdf",
+            ChatUi.notificationPreview("Attachment: report.pdf (2048 bytes). Download with GET /attachments/read?id=7"),
+        )
+        val long = ChatUi.notificationPreview("word ".repeat(200))
+        assertEquals(ChatUi.NOTIFICATION_PREVIEW_CHARS, long.length)
+        assertTrue(long.endsWith("…"))
+    }
 }

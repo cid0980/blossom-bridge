@@ -124,6 +124,16 @@ object ChatUi {
         }
     }
 
+    const val NOTIFICATION_PREVIEW_CHARS = 300
+
+    /** What a reply notification shows: the message itself, tidied to a few lines. */
+    fun notificationPreview(text: String): String {
+        val attachment = parseAttachment(text)
+        if (attachment != null) return "Sent a file: ${attachment.name}"
+        val tidy = text.trim().replace(Regex("[ \\t]*\\n\\s*"), "\n").replace(Regex("[ \\t]{2,}"), " ")
+        return if (tidy.length <= NOTIFICATION_PREVIEW_CHARS) tidy else tidy.take(NOTIFICATION_PREVIEW_CHARS - 1).trimEnd() + "…"
+    }
+
     /** Short label for the square file tile, shown until a thumbnail loads. */
     fun fileBadge(name: String): String {
         val extension = name.substringAfterLast('.', "").uppercase(Locale.US)

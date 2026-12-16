@@ -63,6 +63,11 @@ class SettingsActivity : Activity() {
         action("Dark mode",if(dark)"On · tap to switch to light" else "Off · tap to switch to dark") {
             prefs.edit().putBoolean("dark",!dark).apply();showSettings()
         }
+        section("Notifications", "Shown when a reply arrives while the chat is not open.")
+        val previews = prefs.getBoolean("notify_preview", true)
+        action("Message previews", if (previews) "On · notifications show what the reply says" else "Off · notifications only say a reply arrived") {
+            prefs.edit().putBoolean("notify_preview", !previews).apply(); showSettings()
+        }
         section("Connection", "Your phone hosts this bridge. Share these details only with an agent you trust.")
         action("Copy connection details", "Copy HTTPS URL and token together") {
             val url=ChatService.url

@@ -71,7 +71,7 @@ class ChatServer(private val inbox: Inbox, token: String, private val files: Fil
                 }
                 "POST /chat/reply" -> {
                     val message = inbox.add("agent", body.getString("text"))
-                    ChatService.notifyReply(files.context())
+                    ChatService.notifyReply(files.context(), message.getString("text"))
                     JSONObject().put("message", message)
                 }
                 "POST /chat/listen" -> {

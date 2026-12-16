@@ -28,20 +28,57 @@ class ChatService : Service() {
         private const val EDGE_GRACE_MS = 30_000L
         private const val RETRY_DELAY_MS = 4_000L
         private const val MAX_DIAGNOSTIC_LINES = 12
-        fun notifyReply(context: Context) {
+        const val REPLY_NOTIFICATION = 2
+        private const val MAX_NOTIFIED_REPLIES = 6
+        /** Replies that arrived while the chat was not on screen, oldest first. */
+        private val unseenReplies = ArrayList<Pair<String, Long>>()
+        @Volatile var chatVisible = false
+
+        /** Called when the chat comes on screen: the replies have been seen, so the notification goes away. */
+        fun chatOpened(context: Context) {
+            synchronized(unseenReplies) { unseenReplies.clear() }
+            (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(REPLY_NOTIFICATION)
+        }
+
+        fun notifyReply(context: Context, text: String) {
+            if (chatVisible) return
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.createNotificationChannel(NotificationChannel("replies", "New chat replies", NotificationManager.IMPORTANCE_DEFAULT))
             val open = PendingIntent.getActivity(context, 2, Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-            val notification = Notification.Builder(context, "replies")
+            val generic = Notification.Builder(context, "replies")
                 .setSmallIcon(R.drawable.ic_notification)
                 .setContentTitle("Blossom Bridge")
                 .setContentText("New message from your workspace agent")
+                .setCategory(Notification.CATEGORY_MESSAGE)
                 .setAutoCancel(true)
                 .setContentIntent(open)
-                .build()
-            try { manager.notify(2, notification) } catch (_: SecurityException) {
+            val previews = context.getSharedPreferences("settings", Context.MODE_PRIVATE).getBoolean("notify_preview", true)
+            val notification = if (!previews) generic.build() else {
+                val replies = synchronized(unseenReplies) {
+                    unseenReplies += text to System.currentTimeMillis()
+                    while (unseenReplies.size > MAX_NOTIFIED_REPLIES) unseenReplies.removeAt(0)
+                    unseenReplies.toList()
+                }
+                val agent = Person.Builder().setName("Your agent")
+                    .setIcon(android.graphics.drawable.Icon.createWithResource(context, R.drawable.workspace_avatar)).build()
+                val style = Notification.MessagingStyle(Person.Builder().setName("You").build())
+                replies.forEach { (reply, time) -> style.addMessage(ChatUi.notificationPreview(reply), time, agent) }
+                Notification.Builder(context, "replies")
+                    .setSmallIcon(R.drawable.ic_notification)
+                    .setContentTitle("Your agent")
+                    .setContentText(ChatUi.notificationPreview(text))
+                    .setStyle(style)
+                    .setNumber(replies.size)
+                    .setCategory(Notification.CATEGORY_MESSAGE)
+                    .setAutoCancel(true)
+                    .setContentIntent(open)
+                    // A locked screen that hides sensitive content shows the generic text instead.
+                    .setPublicVersion(generic.build())
+                    .build()
+            }
+            try { manager.notify(REPLY_NOTIFICATION, notification) } catch (_: SecurityException) {
                 // User has declined notifications; never block delivery of the chat reply.
             }
         }
