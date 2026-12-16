@@ -75,6 +75,22 @@ class ChatServer(
                 "GET /storage/list" -> storage.list(session.parameters["path"]?.firstOrNull() ?: "")
                 "GET /storage/read" -> storage.read(session.parameters["path"]?.firstOrNull() ?: "")
                 "POST /storage/write" -> storage.write(body.getString("path"), body.getString("data_base64"))
+                // Deleting is the user's decision: this only puts the list in front of them.
+                "POST /storage/delete-request" -> {
+                    val named = body.getJSONArray("paths")
+                    val request = storage.requestDelete((0 until named.length()).map { named.getString(it) }, body.optString("note", ""))
+                    val id = request.getLong("id")
+                    val text = ChatUi.deleteCard(request.getString("note"), request.getInt("files"), request.getInt("folders"), request.getLong("bytes"))
+                    val message = try {
+                        inbox.add("agent", text, deleteRequest = id)
+                    } catch (e: Exception) {
+                        storage.answerDelete(id, delete = false)
+                        throw e
+                    }
+                    ChatService.notifyReply(files.context(), message.getString("text"))
+                    request.put("message_id", message.getLong("id"))
+                }
+                "GET /storage/delete-request" -> storage.deleteRequest(session.parameters["id"]?.firstOrNull()?.toLongOrNull() ?: 0L)
                 "GET /chat/history" -> JSONObject().put("messages", inbox.messages(session.parameters["after"]?.firstOrNull()?.toLongOrNull() ?: 0L))
                 "GET /chat/unread" -> JSONObject().put("messages", inbox.messages(unreadOnly = true))
                 "POST /chat/ack" -> {

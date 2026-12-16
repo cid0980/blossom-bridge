@@ -21,11 +21,12 @@ class Inbox(context: Context) {
     /**
      * [choices] are quick answers an agent offers under its message. [replyTo] quotes an earlier message;
      * a short copy of it is stored with the new one, so the quote survives when old messages are trimmed.
-     * [image] names a picture saved in the attachment store.
+     * [image] names a picture saved in the attachment store. [deleteRequest] is the delete request this
+     * message asks the user to answer.
      */
     @Synchronized fun add(
         from: String, text: String, urgent: Boolean = false,
-        choices: List<String> = emptyList(), replyTo: Long = 0L, image: JSONObject? = null,
+        choices: List<String> = emptyList(), replyTo: Long = 0L, image: JSONObject? = null, deleteRequest: Long = 0L,
     ): JSONObject {
         require(from in listOf("user", "agent") && text.trim().length in 1..2000)
         require(choices.isEmpty() || from == "agent") { "Only an agent can offer choices" }
@@ -45,6 +46,7 @@ class Inbox(context: Context) {
                 .put("text", ChatUi.quoteExcerpt(quoted.getString("text"), quoted.has("image"))),
         )
         if (image != null) row.put("image", JSONObject(image.toString()))
+        if (deleteRequest != 0L) row.put("delete_request", deleteRequest)
         rows.add(row); save(); return JSONObject(row.toString())
     }
     @Synchronized fun messages(after: Long = 0, unreadOnly: Boolean = false): JSONArray {

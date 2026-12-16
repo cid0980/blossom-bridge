@@ -249,4 +249,25 @@ class ChatUiTest {
         assertEquals("Attachment failed: too large", ChatUi.attachNotice(0, 2, 2, false, "too large"))
         assertEquals("10 files attached. Only 10 at a time; choose the rest again", ChatUi.attachNotice(10, 10, 14, false, null))
     }
+
+    @Test
+    fun deleteRequestsAreDescribedInWords() {
+        assertEquals("22 files and 18 folders", ChatUi.deleteCount(22, 18))
+        assertEquals("1 file", ChatUi.deleteCount(1, 0))
+        assertEquals("1 folder", ChatUi.deleteCount(0, 1))
+        assertEquals(
+            "**Delete request:** 2 folders.\nTap Review to see every name. Nothing is deleted until you confirm.",
+            ChatUi.deleteCard(" ", 0, 2, 0),
+        )
+        assertEquals("Kept everything (delete request 3).", ChatUi.deleteAnswer(3, false, 0, 0, 0, emptyList()))
+        assertEquals("Deleted 22 files and 18 folders, 664.5 MB freed (delete request 3).", ChatUi.deleteAnswer(3, true, 22, 18, 664_465_493, emptyList()))
+        assertEquals(
+            "Deleted 1 file, 5 B freed (delete request 4). Not deleted: a.apk (changed); old (not empty).",
+            ChatUi.deleteAnswer(4, true, 1, 0, 5, listOf("a.apk (changed)", "old (not empty)")),
+        )
+        assertEquals("Nothing was deleted (delete request 5). Not deleted: a.apk (missing).", ChatUi.deleteAnswer(5, true, 0, 0, 0, listOf("a.apk (missing)")))
+        assertEquals("Deleted 40 of 40 · 664.5 MB freed", ChatUi.deleteState("deleted", 40, 40, 664_465_493))
+        assertEquals("You kept everything", ChatUi.deleteState("declined", 0, 40, 0))
+        assertEquals("This request is no longer available", ChatUi.deleteState(null, 0, 0, 0))
+    }
 }

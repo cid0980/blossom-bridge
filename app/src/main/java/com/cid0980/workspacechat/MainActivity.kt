@@ -71,6 +71,9 @@ class MainActivity : Activity() {
 
     private val dark by lazy { getSharedPreferences("settings", MODE_PRIVATE).getBoolean("dark", false) }
     private val c by lazy { Palette(dark) }
+    /** The phone's storage, for delete requests. Tests put a folder of their own here. */
+    internal var storage: PhoneStorage? = null
+        get() = field ?: PhoneStorage(applicationContext).also { field = it }
     private val avatarArt by lazy { decode(R.drawable.workspace_avatar, dp(44)) }
     private lateinit var header: FrameLayout
     private lateinit var title: TextView
@@ -764,6 +767,109 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Under a delete request: the button that opens the list while it waits, afterwards what you answered. */
+    private fun deleteBar(requestId: Long): View {
+        val bar = FrameLayout(this)
+        fun fill() {
+            bar.removeAllViews()
+            val request = runCatching { storage!!.deleteRequest(requestId) }.getOrNull()
+            val state = request?.optString("state")
+            if (state == "waiting") bar.addView(label("Review and delete", 14f, Color.WHITE, true).apply {
+                background = bg(c.send, 20); gravity = Gravity.CENTER; minHeight = dp(40); setPadding(dp(18), dp(8), dp(18), dp(8))
+                contentDescription = "Review the delete request"
+                setOnClickListener { reviewDelete(requestId) { fill() } }
+            }, FrameLayout.LayoutParams(-2, -2)) else bar.addView(
+                label(ChatUi.deleteState(state, request?.optInt("deleted") ?: 0, request?.optJSONArray("items")?.length() ?: 0, request?.optLong("freed_bytes") ?: 0L), 12.5f, c.muted),
+                FrameLayout.LayoutParams(-2, -2),
+            )
+        }
+        fill()
+        return bar
+    }
+
+    /** Shows every file of a delete request by name. Only the Delete button here deletes anything. */
+    private fun reviewDelete(requestId: Long, done: () -> Unit) {
+        val request = runCatching { storage!!.deleteRequest(requestId) }.getOrNull()
+        if (request?.optString("state") != "waiting") { done(); return }
+        val items = request.getJSONArray("items")
+        val files = request.getInt("files")
+        val hairline = if (dark) Color.argb(15, 255, 255, 255) else Color.argb(16, 58, 43, 48)
+        val edge = dp(22)
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val card = col().apply {
+            setPadding(0, dp(20), 0, dp(12)); clipToOutline = true
+            background = bg(c.surface, 22).apply { if (dark) setStroke(dp(1), hairline) }
+        }
+        card.addView(label("Delete ${ChatUi.deleteCount(files, request.getInt("folders"))}?", 18f, c.ink, true).apply { setPadding(edge, 0, edge, dp(10)) })
+        val inner = col()
+        val freed = if (files > 0) "${ChatUi.fileSize(request.getLong("bytes"))} will be freed. " else ""
+        inner.addView(label(freed + "This cannot be undone.", 14f, c.muted).apply { setLineSpacing(0f, 1.15f); setPadding(edge, 0, edge, dp(8)) })
+        for (i in 0 until items.length()) {
+            val item = items.getJSONObject(i)
+            val folder = item.getString("type") == "folder"
+            val place = item.getString("path").substringBeforeLast('/', "")
+            inner.addView(View(this).apply { setBackgroundColor(hairline) }, LinearLayout.LayoutParams(-1, dp(1)).apply { marginStart = edge })
+            val line = col().apply { gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(54); setPadding(edge, dp(8), edge, dp(8)) }
+            // A long file name is cut in the middle, so its start and its ending stay readable.
+            line.addView(label(item.getString("name"), 15f, c.ink, true).apply { setSingleLine(true); ellipsize = TextUtils.TruncateAt.MIDDLE })
+            line.addView(label(
+                listOf(if (folder) "Folder" else ChatUi.fileSize(item.getLong("size")), place).filter { it.isNotEmpty() }.joinToString(" · "), 12.5f, c.muted,
+            ).apply { setPadding(0, dp(2), 0, 0); setSingleLine(true); ellipsize = TextUtils.TruncateAt.START })
+            inner.addView(line, LinearLayout.LayoutParams(-1, -2))
+        }
+        // The list scrolls between the title and the buttons, which stay where they are.
+        card.addView(ScrollView(this).apply { addView(inner) }, LinearLayout.LayoutParams(-1, 0, 1f))
+        fun button(text: String, color: Int, fillColor: Int?, delete: Boolean) = label(text, 14f, color, true).apply {
+            gravity = Gravity.CENTER; minHeight = dp(40); minWidth = dp(76); setPadding(dp(18), 0, dp(18), 0)
+            background = RippleDrawable(ColorStateList.valueOf(tint(c.accent, 56)), fillColor?.let { bg(it, 20) }, bg(Color.WHITE, 20))
+            setOnClickListener { dialog.dismiss(); answerDelete(requestId, delete, done) }
+        }
+        val buttons = row().apply { gravity = Gravity.END; setPadding(dp(14), dp(10), dp(14), 0) }
+        buttons.addView(button("Keep all", c.muted, null, false))
+        buttons.addView(button("Delete", c.danger, tint(c.danger, 40), true), LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
+        card.addView(buttons)
+        dialog.setContentView(card, ViewGroup.LayoutParams(-1, -2))
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setLayout(minOf(resources.displayMetrics.widthPixels - dp(40), dp(440)), -2)
+            setDimAmount(.6f)
+        }
+        dialog.show()
+    }
+
+    /** Carries out your answer to a delete request and writes the outcome into the chat, where the agent reads it. */
+    private fun answerDelete(requestId: Long, delete: Boolean, done: () -> Unit) {
+        val phone = storage!!
+        val context = applicationContext
+        Thread {
+            val problem = try {
+                val result = phone.answerDelete(requestId, delete)
+                val items = result.getJSONArray("items")
+                val all = (0 until items.length()).map { items.getJSONObject(it) }
+                val gone = all.filter { it.optString("result") == "deleted" }
+                val left = if (delete) all.filter { it.optString("result") != "deleted" }.map { "${it.getString("name")} (${it.optString("result")})" } else emptyList()
+                val text = ChatUi.deleteAnswer(
+                    requestId, delete, gone.count { it.getString("type") == "file" }, gone.count { it.getString("type") == "folder" },
+                    result.optLong("freed_bytes"), left,
+                )
+                ChatService.sharedInbox(context).add("user", text.take(1900))
+                null
+            } catch (e: Exception) {
+                e.message ?: "Could not delete"
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                if (problem != null) Toast.makeText(this, problem, Toast.LENGTH_LONG).show()
+                done()
+                stickToBottom = true
+                val inbox = ChatService.sharedInbox(this)
+                lastRevision = inbox.revision
+                render(inbox)
+            }
+        }.start()
+    }
+
     private fun buildRow(m: JSONObject): Row {
         val id = m.getLong("id")
         val agent = m.getString("from") == "agent"
@@ -830,6 +936,8 @@ class MainActivity : Activity() {
         val offered = if (agent) m.optJSONArray("choices") else null
         val choices = if (offered != null && offered.length() > 0) choiceButtons(id, offered) else null
         if (choices != null) container.addView(choices, LinearLayout.LayoutParams(-1, -2).apply { marginStart = dp(36); topMargin = dp(8) })
+        val asked = if (agent) m.optLong("delete_request") else 0L
+        if (asked != 0L) container.addView(deleteBar(asked), LinearLayout.LayoutParams(-1, -2).apply { marginStart = dp(36); topMargin = dp(8) })
         val footer = label("", 11f, c.muted).apply {
             gravity = if (agent) Gravity.START else Gravity.END
             // The time starts at the bubble's left edge: past the portrait and the gap beside it.

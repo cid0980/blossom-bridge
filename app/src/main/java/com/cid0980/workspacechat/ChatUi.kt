@@ -40,6 +40,8 @@ class Palette(dark: Boolean) {
     val searchInk = Color.rgb(58, 43, 48)
     /** The send button once there is something to send. */
     val send = Color.rgb(168, 74, 99)
+    /** The button that takes something away. */
+    val danger = Color.rgb(229, 115, 115)
     /** A quoted message inside a reply: a light wash instead of a box. */
     val quote = if (dark) Color.argb(15, 255, 255, 255) else Color.argb(20, 198, 80, 107)
 }
@@ -148,6 +150,34 @@ object ChatUi {
         bytes < 1_000L -> "$bytes B"
         bytes < 1_000_000L -> "${(bytes + 500L) / 1_000L} KB"
         else -> String.format(Locale.US, "%.1f MB", bytes / 1_000_000.0)
+    }
+
+    private fun counted(count: Int, one: String) = if (count == 1) "1 $one" else "$count ${one}s"
+
+    /** "22 files and 18 folders": what a delete request names. */
+    fun deleteCount(files: Int, folders: Int): String =
+        listOfNotNull(if (files > 0) counted(files, "file") else null, if (folders > 0) counted(folders, "folder") else null).joinToString(" and ")
+
+    /** The chat message that carries a delete request. The agent's note comes first when it wrote one. */
+    fun deleteCard(note: String, files: Int, folders: Int, bytes: Long): String {
+        val what = deleteCount(files, folders) + if (files > 0) ", ${fileSize(bytes)}" else ""
+        return (if (note.isBlank()) "" else note.trim() + "\n\n") +
+            "**Delete request:** $what.\nTap Review to see every name. Nothing is deleted until you confirm."
+    }
+
+    /** What the app writes into the chat for you once you answered a delete request. */
+    fun deleteAnswer(id: Long, deleted: Boolean, files: Int, folders: Int, freed: Long, left: List<String>): String {
+        if (!deleted) return "Kept everything (delete request $id)."
+        val done = if (files + folders == 0) "Nothing was deleted" else "Deleted ${deleteCount(files, folders)}" + if (files > 0) ", ${fileSize(freed)} freed" else ""
+        val rest = if (left.isEmpty()) "" else " Not deleted: " + left.take(5).joinToString("; ") + (if (left.size > 5) "; and ${left.size - 5} more" else "") + "."
+        return "$done (delete request $id).$rest"
+    }
+
+    /** The line under a delete request that has been answered. */
+    fun deleteState(state: String?, deleted: Int, named: Int, freed: Long): String = when (state) {
+        "deleted" -> "Deleted $deleted of $named" + if (freed > 0) " · ${fileSize(freed)} freed" else ""
+        "declined" -> "You kept everything"
+        else -> "This request is no longer available"
     }
 
     fun fileKind(name: String): String {

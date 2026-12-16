@@ -21,6 +21,7 @@ class ChatServerTest {
     private val app get() = RuntimeEnvironment.getApplication()
     private lateinit var inbox: Inbox
     private lateinit var server: ChatServer
+    private lateinit var phone: java.io.File
 
     private class Reply(val code: Int, val body: JSONObject)
 
@@ -44,13 +45,18 @@ class ChatServerTest {
         inbox = Inbox(app)
         ChatService.inbox = inbox
         ChatService.chatVisible = true
-        server = ChatServer(inbox, "secret", FileStore(app))
+        app.getSharedPreferences("delete_requests", 0).edit().clear().commit()
+        phone = java.nio.file.Files.createTempDirectory("phone").toFile()
+        java.io.File(phone, "Download").mkdirs()
+        java.io.File(phone, "Download/old.apk").writeText("installer")
+        server = ChatServer(inbox, "secret", FileStore(app), PhoneStorage(app, phone) { true })
         server.start()
     }
 
     @After
     fun stop() {
         server.stop()
+        phone.deleteRecursively()
         ChatService.chatVisible = false
         ChatService.lastAgentSeenMs = 0L
     }
@@ -73,6 +79,30 @@ class ChatServerTest {
 
         val write = post("/storage/write", JSONObject().put("path", "Download/a.txt").put("data_base64", "aGk="))
         assertEquals(400, write.code)
+    }
+
+    @Test
+    fun aDeleteRequestOnlyPutsTheListInTheChat() {
+        val paths = JSONObject().put("paths", JSONArray().put("Download/old.apk")).put("note", "Old installer")
+        assertEquals("All files access is off; the user can switch it on in Settings", post("/storage/delete-request", paths).body.getString("detail"))
+        app.getSharedPreferences("settings", 0).edit().putBoolean(PhoneStorage.KEY_READ, true).commit()
+
+        val asked = post("/storage/delete-request", paths)
+        assertEquals(200, asked.code)
+        assertEquals("waiting", asked.body.getString("state"))
+        val card = inbox.messages().getJSONObject(0)
+        assertEquals(asked.body.getLong("id"), card.getLong("delete_request"))
+        assertEquals("agent", card.getString("from"))
+        assertEquals("Old installer\n\n**Delete request:** 1 file, 9 B.\nTap Review to see every name. Nothing is deleted until you confirm.", card.getString("text"))
+
+        // No route answers the request for the user: the file stays until they tap Delete on the phone.
+        for (path in listOf("/storage/delete-request/confirm", "/storage/delete", "/storage/delete-request/answer")) {
+            assertEquals(404, post(path, JSONObject().put("id", asked.body.getLong("id")).put("delete", true)).code)
+        }
+        assertTrue(java.io.File(phone, "Download/old.apk").exists())
+        assertEquals("waiting", get("/storage/delete-request?id=${asked.body.getLong("id")}").body.getString("state"))
+        assertEquals("Unknown delete request", get("/storage/delete-request?id=42").body.getString("detail"))
+        assertEquals("Not found: Download/missing.apk", post("/storage/delete-request", JSONObject().put("paths", JSONArray().put("Download/missing.apk"))).body.getString("detail"))
     }
 
     @Test

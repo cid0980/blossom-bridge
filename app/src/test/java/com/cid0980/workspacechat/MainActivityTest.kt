@@ -280,6 +280,54 @@ class MainActivityTest {
     }
 
     @Test
+    fun aDeleteRequestIsReviewedByNameAndOnlyDeleteDeletes() {
+        val app = RuntimeEnvironment.getApplication()
+        app.getSharedPreferences("settings", 0).edit().putBoolean(PhoneStorage.KEY_READ, true).commit()
+        app.getSharedPreferences("delete_requests", 0).edit().clear().commit()
+        val phone = java.nio.file.Files.createTempDirectory("phone").toFile()
+        java.io.File(phone, "Download/Old builds").mkdirs()
+        val installer = java.io.File(phone, "Download/shop-manager (1).apk").apply { writeText("installer") }
+        val keep = java.io.File(phone, "Download/passport.pdf").apply { writeText("keep") }
+        val storage = PhoneStorage(app, phone) { true }
+        fun ask() = storage.requestDelete(listOf("Download/shop-manager (1).apk", "Download/Old builds")).getLong("id")
+        fun waitForAnswer(count: Int) {
+            val deadline = System.currentTimeMillis() + 5_000
+            while (inbox.messages().length() < count && System.currentTimeMillis() < deadline) Thread.sleep(20)
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        val first = ask()
+        inbox.add("agent", ChatUi.deleteCard("", 1, 1, 9), deleteRequest = first)
+        val root = open()
+        (root.context as MainActivity).storage = storage
+
+        // The pop-up names every file and folder; "Keep all" leaves them where they are.
+        text(root, "Review and delete")!!.performClick()
+        val popup = ShadowDialog.getLatestDialog().window!!.decorView
+        val listed = texts(popup)
+        assertTrue(listed.toString(), listed.containsAll(listOf("Delete 1 file and 1 folder?", "9 B will be freed. This cannot be undone.", "shop-manager (1).apk", "9 B · Download", "Old builds", "Folder · Download")))
+        text(popup, "Keep all")!!.performClick()
+        waitForAnswer(2)
+        assertTrue(installer.exists())
+        assertEquals("Kept everything (delete request $first).", inbox.messages().getJSONObject(1).getString("text"))
+        assertEquals("user", inbox.messages().getJSONObject(1).getString("from"))
+        assertNull(text(root, "Review and delete"))
+        assertNotNull(text(root, "You kept everything"))
+
+        val second = ask()
+        inbox.add("agent", ChatUi.deleteCard("", 1, 1, 9), deleteRequest = second)
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(1))
+        text(root, "Review and delete")!!.performClick()
+        text(ShadowDialog.getLatestDialog().window!!.decorView, "Delete")!!.performClick()
+        waitForAnswer(4)
+        assertFalse(installer.exists())
+        assertFalse(java.io.File(phone, "Download/Old builds").exists())
+        assertTrue(keep.exists())
+        assertEquals("Deleted 1 file and 1 folder, 9 B freed (delete request $second).", inbox.messages().getJSONObject(3).getString("text"))
+        assertNotNull(text(root, "Deleted 2 of 2 · 9 B freed"))
+        phone.deleteRecursively()
+    }
+
+    @Test
     fun answerButtonsSendTheChoiceAsAReplyToTheQuestion() {
         inbox.add("agent", "Light or dark?", choices = listOf("Light", "Dark"))
         val question = inbox.add("agent", "Which look do you want?", choices = listOf("Look A", "Look B")).getLong("id")
