@@ -90,11 +90,21 @@ Token: $token""".trimIndent()
                 showSettings()
             }.show()
         }
-        action("Cloudflare diagnostics", "Recent DNS, edge-registration, and tunnel errors") {
+        action("Cloudflare diagnostics", "Phone-side diagnosis, recent tunnel logs, and copy report") {
+            val report = TunnelDiagnosticReport.build(
+                ChatService.state,
+                ChatService.url,
+                ChatService.tunnelDiagnostics
+            )
             AlertDialog.Builder(this)
                 .setTitle("Cloudflare diagnostics")
-                .setMessage(ChatService.tunnelDiagnostics.ifBlank { "No tunnel diagnostics yet" })
-                .setPositiveButton("Close", null)
+                .setMessage(report)
+                .setNegativeButton("Close", null)
+                .setPositiveButton("Copy report") { _, _ ->
+                    (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                        .setPrimaryClip(ClipData.newPlainText("Blossom Bridge diagnostics", report))
+                    notice("Diagnostic report copied. It includes the current tunnel URL, but not your token.")
+                }
                 .show()
         }
         action("Rotate access token", "Replaces the token without restarting the tunnel") {

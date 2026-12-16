@@ -43,4 +43,27 @@ jobs:
           gradle-version: '8.10.2'
 
       - name: Run Android unit tests and debug build
-        run: gradle --no-daemon testDebugUnitTest assembleDebug
+        shell: bash
+        run: |
+          set +e
+          gradle --no-daemon testDebugUnitTest assembleDebug > "$RUNNER_TEMP/android-build.log" 2>&1
+          result=$?
+          cat "$RUNNER_TEMP/android-build.log"
+          if [ "$result" -ne 0 ]; then
+            echo '### Gradle failure excerpt' >> "$GITHUB_STEP_SUMMARY"
+            echo '```text' >> "$GITHUB_STEP_SUMMARY"
+            tail -n 80 "$RUNNER_TEMP/android-build.log" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            excerpt=$(tail -n 20 "$RUNNER_TEMP/android-build.log" | tr '\n' ' ' | sed 's/%/%25/g; s/\r/%0D/g')
+            echo "::error title=Gradle build failure::$excerpt"
+          fi
+          exit "$result"
+
+      - name: Upload debug APK for device testing
+        if: success() && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: workspace-live-chat-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 1
+          if-no-files-found: error
