@@ -61,14 +61,14 @@ dependencies {
 // Android test. Gradle fetches (and caches) the Android runtime jar instead and Robolectric runs offline.
 // These are the Android 14 and 15 runtimes Robolectric 4.14.1 asks for with targetSdk 34 / compileSdk 35;
 // update them together with Robolectric or the SDK levels.
-val robolectricRuntime: Configuration by configurations.creating { isTransitive = false }
-dependencies {
-    robolectricRuntime("org.robolectric:android-all-instrumented:14-robolectric-10818077-i7")
-    robolectricRuntime("org.robolectric:android-all-instrumented:15-robolectric-12650502-i7")
+// Each jar gets its own configuration: in a shared one Gradle would keep only the newest version.
+val robolectricRuntimes = listOf("14-robolectric-10818077-i7", "15-robolectric-12650502-i7").map { version ->
+    configurations.detachedConfiguration(dependencies.create("org.robolectric:android-all-instrumented:$version"))
+        .apply { isTransitive = false }
 }
 val robolectricRuntimeDir = layout.buildDirectory.dir("robolectric-runtime")
-val copyRobolectricRuntime by tasks.registering(Copy::class) {
-    from(robolectricRuntime)
+val copyRobolectricRuntime by tasks.registering(Sync::class) {
+    from(robolectricRuntimes)
     into(robolectricRuntimeDir)
 }
 
