@@ -1,5 +1,6 @@
 package com.cid0980.workspacechat
 
+import android.graphics.Paint
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
@@ -56,6 +57,11 @@ class MainActivityTest {
         assertTrue(shown.toString(), shown.any { it.startsWith("Agent working") })
         assertTrue(shown.toString(), "Running tests" in shown)
         assertTrue(shown.toString(), shown.any { it.startsWith("1/2") })
+        val finished = find(root) { it is TextView && it.text.toString() == "Read messages" } as TextView
+        val current = find(root) { it is TextView && it.text.toString() == "Run tests" } as TextView
+        assertTrue(finished.paintFlags and Paint.STRIKE_THRU_TEXT_FLAG != 0)
+        assertEquals(0, current.paintFlags and Paint.STRIKE_THRU_TEXT_FLAG)
+        assertTrue(find(root) { it.contentDescription == "1 of 2 steps done" } != null)
         assertTrue(shown.toString(), "photo.jpg" in shown)
         assertTrue(shown.toString(), shown.none { it.startsWith("Attachment:") })
 

@@ -48,6 +48,70 @@ class MainActivity : Activity() {
         @Deprecated("Required by Drawable") override fun getOpacity() = PixelFormat.TRANSLUCENT
     }
 
+    /** Step marker drawn as shapes: hollow ring to do, ring with a dot in progress, ticked disc when done. */
+    private class StepDrawable(
+        private val state: String, private val done: Int, private val active: Int,
+        private val idle: Int, private val tick: Int, private val stroke: Float,
+    ) : Drawable() {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND; strokeWidth = stroke }
+        override fun draw(canvas: Canvas) {
+            val x = bounds.exactCenterX(); val y = bounds.exactCenterY()
+            val r = minOf(bounds.width(), bounds.height()) / 2f - stroke
+            when (state) {
+                "done" -> {
+                    paint.style = Paint.Style.FILL; paint.color = done
+                    canvas.drawCircle(x, y, r + stroke / 2, paint)
+                    paint.style = Paint.Style.STROKE; paint.color = tick
+                    canvas.drawPath(Path().apply { moveTo(x - r * .45f, y + r * .04f); lineTo(x - r * .1f, y + r * .38f); lineTo(x + r * .48f, y - r * .3f) }, paint)
+                }
+                "active" -> {
+                    paint.style = Paint.Style.STROKE; paint.color = active
+                    canvas.drawCircle(x, y, r, paint)
+                    paint.style = Paint.Style.FILL
+                    canvas.drawCircle(x, y, r * .45f, paint)
+                }
+                else -> {
+                    paint.style = Paint.Style.STROKE; paint.color = idle
+                    canvas.drawCircle(x, y, r, paint)
+                }
+            }
+        }
+        override fun setAlpha(alpha: Int) { paint.alpha = alpha }
+        override fun setColorFilter(filter: ColorFilter?) { paint.colorFilter = filter }
+        @Deprecated("Required by Drawable") override fun getOpacity() = PixelFormat.TRANSLUCENT
+    }
+
+    /** Thin bar that fills as steps finish; it glides from the previous share to the new one. */
+    private class ProgressLine(context: Context, private val track: Int, private val fill: Int) : View(context) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private var shown = 0f
+        private var animator: android.animation.ValueAnimator? = null
+        fun show(from: Float, to: Float) {
+            shown = from
+            if (from == to) return
+            animator = android.animation.ValueAnimator.ofFloat(from, to).apply {
+                duration = 450
+                addUpdateListener { shown = it.animatedValue as Float; invalidate() }
+                start()
+            }
+        }
+        override fun onDetachedFromWindow() { animator?.end(); super.onDetachedFromWindow() }
+        override fun onDraw(canvas: Canvas) {
+            val w = width.toFloat(); val h = height.toFloat(); val r = h / 2
+            paint.color = track
+            canvas.drawRoundRect(0f, 0f, w, h, r, r, paint)
+            if (shown <= 0f) return
+            paint.color = fill
+            canvas.drawRoundRect(0f, 0f, maxOf(h, w * shown), h, r, r, paint)
+        }
+    }
+
+    /** Keeps a long step list from pushing the chat off screen. */
+    private class CappedScroll(context: Context, private val maxPx: Int) : ScrollView(context) {
+        override fun onMeasure(widthSpec: Int, heightSpec: Int) =
+            super.onMeasure(widthSpec, MeasureSpec.makeMeasureSpec(maxPx, MeasureSpec.AT_MOST))
+    }
+
     private val dark by lazy { getSharedPreferences("settings", MODE_PRIVATE).getBoolean("dark", false) }
     private val c by lazy { Palette(dark) }
     private lateinit var status: TextView
@@ -69,7 +133,8 @@ class MainActivity : Activity() {
     private var stickToBottom = true
     private var unseenReplies = 0
     private var urgentOn = false
-    private var tasksExpanded = false
+    private var tasksExpanded = true
+    private var lastProgress = 0f
     private val clock = SimpleDateFormat("h:mm a", Locale.getDefault())
     private val dayKeyFormat = SimpleDateFormat("yyyyMMdd", Locale.US)
     private val dayTextFormat = SimpleDateFormat("EEE, d MMM", Locale.getDefault())
@@ -129,6 +194,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        tasksExpanded = getSharedPreferences("settings", MODE_PRIVATE).getBoolean("steps_open", true)
         window.statusBarColor = c.canvas
         window.navigationBarColor = c.canvas
         window.decorView.systemUiVisibility = if (dark) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
@@ -146,8 +212,8 @@ class MainActivity : Activity() {
         titles.addView(statusLine)
         head.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
         head.addView(label("⋯", 26f, c.muted, true).apply {
-            gravity = Gravity.CENTER; contentDescription = "Connection and settings"
-            setOnClickListener { startActivity(Intent(this@MainActivity, SettingsActivity::class.java)) }
+            gravity = Gravity.CENTER; contentDescription = "Menu"
+            setOnClickListener { showMenu(it) }
         }, LinearLayout.LayoutParams(dp(48), dp(48)))
         root.addView(head)
         root.addView(View(this).apply { setBackgroundColor(c.line) }, LinearLayout.LayoutParams(-1, dp(1)))
@@ -398,6 +464,25 @@ class MainActivity : Activity() {
         updateJump()
     }
 
+    private fun showMenu(anchor: View) {
+        val themed = ContextThemeWrapper(this, if (dark) android.R.style.Theme_DeviceDefault else android.R.style.Theme_DeviceDefault_Light)
+        PopupMenu(themed, anchor, Gravity.END).apply {
+            menu.add(0, 1, 0, "Settings")
+            menu.add(0, 2, 1, if (dark) "Light mode" else "Dark mode")
+            setOnMenuItemClickListener { item ->
+                when (item.itemId) {
+                    1 -> startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
+                    2 -> {
+                        saveDraft()
+                        getSharedPreferences("settings", MODE_PRIVATE).edit().putBoolean("dark", !dark).apply()
+                        recreate()
+                    }
+                }
+                true
+            }
+        }.show()
+    }
+
     private fun renderActivity(working: Boolean) {
         val tasks = if (working) ChatService.agentTasks else emptyList()
         val key = "$working:${ChatService.agentMessage}:$tasksExpanded:$tasks"
@@ -417,31 +502,46 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(0, -2, 1f))
         if (tasks.isNotEmpty()) {
             head.addView(label("${ChatUi.taskProgress(tasks)} · ${if (tasksExpanded) "Hide" else "Steps"}", 12f, c.muted, true))
-            head.setOnClickListener { tasksExpanded = !tasksExpanded; renderActivity(true) }
+            head.setOnClickListener {
+                tasksExpanded = !tasksExpanded
+                getSharedPreferences("settings", MODE_PRIVATE).edit().putBoolean("steps_open", tasksExpanded).apply()
+                renderActivity(true)
+            }
         }
         head.contentDescription = "Agent working: $summary"
         panel.addView(head)
+        if (tasks.isNotEmpty()) {
+            val share = tasks.count { it.state == "done" } / tasks.size.toFloat()
+            val bar = ProgressLine(this, c.line, c.online).apply {
+                contentDescription = "${ChatUi.taskProgress(tasks).replace("/", " of ")} steps done"
+                show(lastProgress, share)
+            }
+            lastProgress = share
+            panel.addView(bar, LinearLayout.LayoutParams(-1, dp(4)).apply { setMargins(dp(12), dp(2), dp(12), dp(9)) })
+        } else lastProgress = 0f
         if (tasks.isNotEmpty() && tasksExpanded) {
-            val list = col().apply { setPadding(dp(17), dp(2), dp(14), dp(10)) }
+            val list = col().apply { setPadding(dp(13), 0, dp(14), dp(8)) }
+            var current: View? = null
             tasks.forEach { task ->
                 val item = row().apply { setPadding(0, dp(5), 0, dp(5)) }
                 val marker = View(this).apply {
-                    background = when (task.state) {
-                        "done" -> oval(c.online)
-                        "active" -> oval(c.accent)
-                        else -> oval(c.chip, c.muted)
-                    }
+                    background = StepDrawable(task.state, c.online, c.accent, c.muted, c.chip, dp(2).toFloat() * .8f)
                 }
-                item.addView(marker, LinearLayout.LayoutParams(dp(10), dp(10)))
+                item.addView(marker, LinearLayout.LayoutParams(dp(18), dp(18)))
                 item.addView(label(task.text, 13f, if (task.state == "done") c.muted else c.ink, task.state == "active").apply {
-                    setPadding(dp(13), 0, 0, 0)
+                    setPadding(dp(10), 0, 0, 0)
+                    // Finished steps are crossed out, so the list reads like a checklist.
+                    if (task.state == "done") paintFlags = paintFlags or Paint.STRIKE_THRU_TEXT_FLAG
                 }, LinearLayout.LayoutParams(0, -2, 1f))
                 item.contentDescription = when (task.state) { "done" -> "Done: "; "active" -> "In progress: "; else -> "To do: " } + task.text
+                if (task.state == "active" && current == null) current = item
                 list.addView(item)
             }
-            panel.addView(list)
+            val steps = CappedScroll(this, dp(176)).apply { isVerticalScrollBarEnabled = false; addView(list) }
+            panel.addView(steps)
+            current?.let { item -> steps.post { steps.scrollTo(0, maxOf(0, item.top - dp(56))) } }
         }
-        activityCard.addView(panel, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), dp(8), dp(12), 0) })
+        activityCard.addView(panel, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), dp(8), dp(12), dp(6)) })
     }
 
     private fun send() {

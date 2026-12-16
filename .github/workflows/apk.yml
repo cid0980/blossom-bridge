@@ -51,7 +51,7 @@ jobs:
 
       - name: Run Android unit tests and debug build
         run: |
-          # Robolectric downloads its Android runtime on first use; retry once if that fetch drops.
+          # Retry once in case a dependency download drops.
           gradle --no-daemon testDebugUnitTest assembleDebug || gradle --no-daemon testDebugUnitTest assembleDebug
 
       - name: Restore release signing key
