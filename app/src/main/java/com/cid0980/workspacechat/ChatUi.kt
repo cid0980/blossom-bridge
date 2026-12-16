@@ -138,6 +138,10 @@ object ChatUi {
         }
     }
 
+    /** The text of the notification that says a new address has started answering. */
+    fun liveNotice(waitedMs: Long): String =
+        "It answered after ${waited(waitedMs)}. Your agent can use it now; copy the connection if it does not have it yet."
+
     /** How long something has been going on, in a few characters: "40 s", "6 min", "2 h". */
     fun waited(ms: Long): String {
         val seconds = ms.coerceAtLeast(0L) / 1000L
@@ -359,7 +363,7 @@ object ChatUi {
      * keeps trying for a while instead of reporting a dead tunnel.
      */
     const val NOT_LIVE_NOTE = "This address is new and may not answer for several minutes (DNS error or HTTP 530 until then). " +
-        "Try /health every 15 seconds for up to 10 minutes before you report it as unavailable."
+        "Try /health every 15 seconds for up to 20 minutes before you report it as unavailable."
 
     /** What the new-address card says under its title. */
     fun addressCardDetail(pending: Boolean): String =

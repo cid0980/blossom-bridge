@@ -30,6 +30,7 @@ class ChatService : Service() {
         /** The address on screen is new and has not answered a request yet. */
         @Volatile var addressPending = false
         const val KEY_STAY_AWAKE = "stay_awake"
+        const val KEY_NOTIFY_LIVE = "notify_address_live"
         const val PORT = 8765
         private const val AUTO_FALLBACK_AFTER = 2
         private const val EDGE_GRACE_MS = 30_000L
@@ -41,6 +42,7 @@ class ChatService : Service() {
         const val KEY_REPLY_TEXT = "reply_text"
         private const val MAX_NOTIFIED_REPLIES = 6
         const val BRIDGE_NOTIFICATION = 1
+        const val ADDRESS_NOTIFICATION = 3
         @Volatile private var bridgeShown = false
         @Volatile private var bridgeNoticeKey: ChatUi.BridgeNotice? = null
 
@@ -123,8 +125,34 @@ class ChatService : Service() {
         /** Called when the chat comes on screen: the replies have been seen, so the notification goes away. */
         fun chatOpened(context: Context) {
             synchronized(unseenReplies) { unseenReplies.clear(); unseenReplyCount = 0 }
-            (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(REPLY_NOTIFICATION)
+            (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).apply { cancel(REPLY_NOTIFICATION); cancel(ADDRESS_NOTIFICATION) }
             StatusWidget.refresh(context)
+        }
+
+        /**
+         * A new address has started answering. Said in a notification to a user who left the chat while it
+         * was not live yet; with the chat on screen the header says it, and the switch in Settings turns it off.
+         */
+        fun notifyAddressLive(context: Context, waitedMs: Long) {
+            if (chatVisible) return
+            if (!context.getSharedPreferences("settings", Context.MODE_PRIVATE).getBoolean(KEY_NOTIFY_LIVE, true)) return
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            manager.createNotificationChannel(NotificationChannel("address", "Bridge address", NotificationManager.IMPORTANCE_DEFAULT))
+            val open = PendingIntent.getActivity(context, 6, Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            val notification = Notification.Builder(context, "address")
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle("Your new address is live")
+                .setContentText(ChatUi.liveNotice(waitedMs))
+                .setStyle(Notification.BigTextStyle().bigText(ChatUi.liveNotice(waitedMs)))
+                .setCategory(Notification.CATEGORY_STATUS)
+                .setAutoCancel(true)
+                .setContentIntent(open)
+                .build()
+            try { manager.notify(ADDRESS_NOTIFICATION, notification) } catch (_: SecurityException) {
+                // Notifications are declined; the chat header and Settings still say that it is live.
+            }
         }
 
         fun notifyReply(context: Context, text: String, choices: List<String> = emptyList()) {
@@ -342,11 +370,13 @@ class ChatService : Service() {
             val settled = if (heardMeanwhile && result.outcome != AddressCheck.Outcome.ANSWERED) AddressCheck.Result(AddressCheck.Outcome.ANSWERED) else result
             when (current.record(now, settled)) {
                 AddressWatch.Action.SHOW -> {
+                    val firstAnswer = addressPending
                     url = current.address
                     addressPending = false
                     state = "Tunnel connected"
                     recordTunnelDiagnostic("Public address answered after ${ChatUi.waited(now - current.startedMs)}")
                     StatusWidget.refresh(this)
+                    if (firstAnswer) notifyAddressLive(this, now - current.startedMs)
                 }
                 AddressWatch.Action.HIDE -> {
                     url = null
@@ -530,6 +560,8 @@ class ChatService : Service() {
                                 watch = fresh
                                 addressCheck = "Not checked yet"
                                 addressPending = true
+                                // What was said about the address before this one no longer holds.
+                                (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).cancel(ADDRESS_NOTIFICATION)
                                 url = registered
                                 state = fresh.waitingState(fresh.startedMs)
                                 StatusWidget.refresh(this)
@@ -595,6 +627,7 @@ class ChatService : Service() {
         tunnelDnsServers = ""
         state = "Stopped"
         bridgeShown = false
+        (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).cancel(ADDRESS_NOTIFICATION)
         StatusWidget.refresh(this)
         super.onDestroy()
     }

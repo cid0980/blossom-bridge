@@ -31,7 +31,7 @@ import android.widget.ScrollView
 // Small drawn pieces of the chat screen. Every icon is a shape, so nothing depends on a font glyph.
 
 internal class IconDrawable(private val kind: Kind, color: Int, private val stroke: Float) : Drawable() {
-    enum class Kind { SEND, PLUS, CLOSE, MENU, UP, DOWN, SEARCH, REPLY, COPY, SETTINGS, MOON, SUN, FILE, URGENT, PICTURE, NEXT, CHECK, SELECT, EDIT }
+    enum class Kind { SEND, PLUS, CLOSE, MENU, UP, DOWN, SEARCH, REPLY, COPY, SETTINGS, MOON, SUN, FILE, URGENT, PICTURE, NEXT, CHECK, SELECT, EDIT, BELL, LINK, PULSE, FOLDER, UPDATE, INFO }
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND; strokeWidth = stroke; this.color = color
@@ -132,6 +132,40 @@ internal class IconDrawable(private val kind: Kind, color: Int, private val stro
             Kind.MENU -> {
                 paint.style = Paint.Style.FILL
                 for (i in -1..1) canvas.drawCircle(x + i * u * 1.15f, y, stroke * 1.05f, paint)
+            }
+            Kind.BELL -> {
+                // A dome on its rim, and the clapper under it.
+                canvas.drawPath(Path().apply {
+                    moveTo(x - u * .7f, y + u * .5f); lineTo(x - u * .7f, y - u * .1f)
+                    cubicTo(x - u * .7f, y - u * 1.1f, x + u * .7f, y - u * 1.1f, x + u * .7f, y - u * .1f)
+                    lineTo(x + u * .7f, y + u * .5f)
+                }, paint)
+                lines(canvas, x - u, y + u * .5f, x + u, y + u * .5f)
+                paint.style = Paint.Style.FILL
+                canvas.drawCircle(x, y + u, stroke * .75f, paint)
+            }
+            Kind.LINK -> {
+                // Two links of a chain.
+                canvas.drawRoundRect(x - u * 1.1f, y - u * .42f, x + u * .2f, y + u * .42f, u * .42f, u * .42f, paint)
+                canvas.drawRoundRect(x - u * .2f, y - u * .42f, x + u * 1.1f, y + u * .42f, u * .42f, u * .42f, paint)
+            }
+            // A heartbeat.
+            Kind.PULSE -> lines(canvas, x - u * 1.1f, y, x - u * .5f, y, x - u * .15f, y - u * .9f, x + u * .25f, y + u * .9f, x + u * .55f, y, x + u * 1.1f, y)
+            Kind.FOLDER -> canvas.drawPath(Path().apply {
+                moveTo(x - u, y - u * .75f); lineTo(x - u * .2f, y - u * .75f); lineTo(x + u * .1f, y - u * .35f)
+                lineTo(x + u, y - u * .35f); lineTo(x + u, y + u * .75f); lineTo(x - u, y + u * .75f); close()
+            }, paint)
+            Kind.UPDATE -> {
+                // An arrow coming down into a tray.
+                lines(canvas, x, y - u, x, y + u * .3f)
+                lines(canvas, x - u * .5f, y - u * .2f, x, y + u * .3f, x + u * .5f, y - u * .2f)
+                lines(canvas, x - u, y + u * .5f, x - u, y + u, x + u, y + u, x + u, y + u * .5f)
+            }
+            Kind.INFO -> {
+                canvas.drawCircle(x, y, u, paint)
+                lines(canvas, x, y - u * .05f, x, y + u * .5f)
+                paint.style = Paint.Style.FILL
+                canvas.drawCircle(x, y - u * .5f, stroke * .7f, paint)
             }
         }
     }
