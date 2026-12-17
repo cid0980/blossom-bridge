@@ -200,8 +200,9 @@ class SettingsActivityTest {
         val shown = texts(open(SettingsActivity.CONNECTION))
 
         val order = listOf(
-            "Now", "Bridge status", "Address check", "For your agent", "Copy connection details", "Copy prompt for a new Arena chat",
-            "Your phone hosts this bridge. Share these details only with an agent you trust.",
+            "Now", "Bridge status", "Address check", "For the agent in Chat 1", "Copy Chat 1 prompt", "Copy Chat 1 connection",
+            "For the agent in Chat 2", "Copy Chat 2 prompt", "Copy Chat 2 connection",
+            "Each chat has its own token, so an Arena chat only sees the conversation you gave it. Share these details only with an agent you trust.",
             "Bridge", "Stop the bridge", "Rotate access token", "A restarted bridge gets a new address. A rotated token keeps the address.",
         )
         assertEquals(shown.toString(), order, shown.filter { it in order })
@@ -269,7 +270,7 @@ class SettingsActivityTest {
     @Test
     fun copyingSaysCopiedForAMoment() {
         val root = open(SettingsActivity.CONNECTION)
-        val row = rowOf(root, "Copy connection details")
+        val row = rowOf(root, "Copy Chat 1 connection")
 
         row.performClick()
 
@@ -280,25 +281,26 @@ class SettingsActivityTest {
         assertTrue(texts(row).toString(), texts(row).any { it.startsWith("Copied") })
 
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(3))
-        assertEquals(listOf("Copy connection details", "The HTTPS address and the token together"), texts(row))
+        assertEquals(listOf("Copy Chat 1 connection", "The address and the token of Chat 1"), texts(row))
 
         // With nothing to copy the row says why, and then says what it does again.
         ChatService.url = null
-        val prompt = rowOf(root, "Copy prompt for a new Arena chat")
+        val prompt = rowOf(root, "Copy Chat 1 prompt")
         prompt.performClick()
-        assertEquals(listOf("Copy prompt for a new Arena chat", "Wait for a connected tunnel, then copy the prompt"), texts(prompt))
+        assertEquals(listOf("Copy Chat 1 prompt", "Wait for a connected tunnel, then copy the prompt"), texts(prompt))
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(5))
-        assertEquals(listOf("Copy prompt for a new Arena chat", "Handoff, address, token, and to keep listening"), texts(prompt))
+        assertEquals(listOf("Copy Chat 1 prompt", "For a new Arena chat: handoff, address and token"), texts(prompt))
     }
 
     @Test
     fun thePromptForANewChatAsksTheAgentToStayAndCarriesTheConnection() {
         val root = open(SettingsActivity.CONNECTION)
 
-        rowOf(root, "Copy prompt for a new Arena chat").performClick()
+        rowOf(root, "Copy Chat 1 prompt").performClick()
 
         val copied = clip()
-        assertEquals(ChatUi.newChatPrompt("https://calm-rose-petal-example.trycloudflare.com", "test-token"), copied)
+        assertEquals(ChatUi.newChatPrompt("https://calm-rose-petal-example.trycloudflare.com", "test-token", chat = "Chat 1"), copied)
+        assertTrue(copied, copied.contains("This is my current phone chat connection for Chat 1 of the app. Use it to check /health"))
         assertTrue(copied, copied.contains("keep waiting on /chat/listen until 50 minutes have passed since my last message"))
         assertTrue(copied, copied.endsWith("URL: https://calm-rose-petal-example.trycloudflare.com\nToken: test-token"))
     }
@@ -750,16 +752,57 @@ class SettingsActivityTest {
     }
 
     @Test
+    fun eachChatHasItsOwnPromptAndConnectionToCopyWhicheverChatIsOpen() {
+        prefs.edit().putString("token2", "second-token").commit()
+        val root = open(SettingsActivity.CONNECTION)
+        val address = "https://calm-rose-petal-example.trycloudflare.com"
+
+        // Chat 1 is open in the app, and Chat 2 was never opened: its rows are there all the same.
+        assertFalse(ChatService.bothChatsInUse(app))
+        rowOf(root, "Copy Chat 1 connection").performClick()
+        assertEquals("URL: $address\nToken: test-token", clip())
+        assertFalse(ChatService.bothChatsInUse(app))
+
+        val second = rowOf(root, "Copy Chat 2 connection")
+        assertEquals(listOf("Copy Chat 2 connection", "The address and the token of Chat 2"), texts(second))
+        second.performClick()
+        assertEquals("URL: $address\nToken: second-token", clip())
+        // A chat that was handed to an agent is in use, so notifications say which chat they are about.
+        assertTrue(ChatService.bothChatsInUse(app))
+        assertEquals(0, ChatService.current)
+
+        rowOf(root, "Copy Chat 2 prompt").performClick()
+        assertEquals(ChatUi.newChatPrompt(address, "second-token", chat = "Chat 2"), clip())
+        assertTrue(clip(), clip().contains("for Chat 2 of the app"))
+        rowOf(root, "Copy Chat 1 prompt").performClick()
+        assertTrue(clip(), clip().endsWith("URL: $address\nToken: test-token"))
+    }
+
+    @Test
+    fun aChatWithoutATokenYetSaysSoInsteadOfCopying() {
+        val root = open(SettingsActivity.CONNECTION)
+        rowOf(root, "Copy Chat 1 connection").performClick()
+
+        // Chat 2 gets its token when the bridge next starts.
+        val second = rowOf(root, "Copy Chat 2 prompt")
+        second.performClick()
+
+        assertEquals(listOf("Copy Chat 2 prompt", "Wait for a connected tunnel, then copy the prompt"), texts(second))
+        assertTrue(clip(), clip().endsWith("Token: test-token"))
+        assertFalse(ChatService.bothChatsInUse(app))
+    }
+
+    @Test
     fun withTwoChatsSettingsSaysWhichChatTheDetailsBelongTo() {
         prefs.edit().putString("token2", "second-token").commit()
         ChatService.showChat(app, 1)
-        val root = open(SettingsActivity.CONNECTION)
-
-        val copy = rowOf(root, "Copy connection details")
+        // The copy row on the first page is for the chat that is open.
+        val copy = rowOf(open(), "Copy connection details")
         assertEquals(listOf("Copy connection details", "The address and the token of Chat 2"), texts(copy))
-        assertNotNull(text(root, "These are for Chat 2, the chat that is open in the app. Each chat has its own token, so an Arena chat only sees the conversation you gave it."))
         copy.performClick()
         assertEquals("URL: https://calm-rose-petal-example.trycloudflare.com\nToken: second-token", clip())
+
+        val root = open(SettingsActivity.CONNECTION)
 
         // A new token for Chat 2 leaves Chat 1 with the one it has.
         val rotate = rowOf(root, "Rotate access token")

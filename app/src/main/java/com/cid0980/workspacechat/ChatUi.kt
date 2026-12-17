@@ -370,11 +370,11 @@ object ChatUi {
 
     /**
      * What a new Arena chat is told: where the handoff is, what to do, how long to stay, and the connection.
-     * [note] is the line about an address that is a stand-in or not live yet.
+     * [note] is the line about an address that is a stand-in or not live yet; [chat] names the chat the token belongs to.
      */
-    fun newChatPrompt(url: String, token: String, note: String = ""): String = listOfNotNull(
+    fun newChatPrompt(url: String, token: String, note: String = "", chat: String? = null): String = listOfNotNull(
         "Read the Blossom Bridge project handoff first:\nhttps://github.com/cid0980/workspace-live-chat/blob/main/AGENTS.md",
-        "This is my current phone chat connection. Use it to check /health and /chat/unread, read and acknowledge my messages, " +
+        "This is my current phone chat connection${if (chat == null) "" else " for $chat of the app"}. Use it to check /health and /chat/unread, read and acknowledge my messages, " +
             "and reply in the app during this Arena turn. Do not put the token in Git or a URL. " +
             "If the tunnel is unavailable, tell me rather than claiming delivery.",
         "Stay in this turn and keep listening. I may take 10 to 40 minutes to answer. After every reply, keep waiting on /chat/listen " +

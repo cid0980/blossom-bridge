@@ -303,6 +303,10 @@ class ChatUiTest {
         assertEquals(5, pending.size)
         assertEquals(ChatUi.NOT_LIVE_NOTE, pending[3])
         assertEquals(paragraphs[3], pending[4])
+
+        val named = ChatUi.newChatPrompt("https://example.trycloudflare.com", "abc", chat = "Chat 2").split("\n\n")
+        assertTrue(named[1], named[1].startsWith("This is my current phone chat connection for Chat 2 of the app. Use it to check /health and /chat/unread"))
+        assertTrue(paragraphs[1], paragraphs[1].startsWith("This is my current phone chat connection. Use it to check /health and /chat/unread"))
     }
 
     @Test

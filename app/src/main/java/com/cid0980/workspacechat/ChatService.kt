@@ -173,7 +173,16 @@ class ChatService : Service() {
             refreshBridgeNotification(context)
         }
 
-        /** True once the user has opened Chat 2. Until then nothing in the app mentions a second chat. */
+        /** Chat 2 is in use once it was opened or its connection was copied in Settings; from then on the app says which chat it means. */
+        fun useChat2(context: Context) {
+            val prefs = settings(context)
+            if (prefs.getBoolean(KEY_CHAT2_USED, false)) return
+            prefs.edit().putBoolean(KEY_CHAT2_USED, true).apply()
+            refreshSurfaces(context)
+            refreshBridgeNotification(context)
+        }
+
+        /** True once Chat 2 is in use. Until then only the switch in the chat and the Connection page mention a second chat. */
         fun bothChatsInUse(context: Context): Boolean = settings(context).getBoolean(KEY_CHAT2_USED, false)
 
         /** One inbox per chat for the whole process: the service, the chat screen and the notification reply all write to it. */

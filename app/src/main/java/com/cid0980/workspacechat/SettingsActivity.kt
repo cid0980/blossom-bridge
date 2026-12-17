@@ -360,6 +360,9 @@ class SettingsActivity : Activity() {
     private val bothChats get() = ChatService.bothChatsInUse(this)
     private val chatName get() = ChatUi.chatName(ChatService.current)
 
+    /** A chat whose connection was copied here is in use from then on, also when it was never opened. */
+    private fun handedOut(chat: Int) { if (chat == 1) ChatService.useChat2(this) }
+
     private fun copyConnection() = copyLine(
         "Copy connection details", if (bothChats) "The address and the token of $chatName" else "The HTTPS address and the token together",
         "Blossom Bridge connection", "The bridge is not connected yet",
@@ -513,26 +516,30 @@ class SettingsActivity : Activity() {
         }
         refreshStatus()
 
-        section("For your agent")
-        copyConnection()
-        copyLine("Copy prompt for a new Arena chat", "Handoff, address, token, and to keep listening", "Blossom Bridge new Arena prompt",
-            "Wait for a connected tunnel, then copy the prompt") {
-            val main = ChatService.url
-            val token = ChatService.token(this)
-            // While the main address does not answer, a live second route is the one that works.
-            val standIn = ChatService.secondUrl?.takeIf { main == null || ChatService.addressPending }
-            val url = standIn ?: main
-            val note = when {
-                standIn != null -> ChatUi.STAND_IN_NOTE
-                ChatService.addressPending -> ChatUi.NOT_LIVE_NOTE
-                else -> ""
+        // Each chat has its own rows, so both can be handed out without switching chats in the app.
+        for (chat in 0..1) {
+            val name = ChatUi.chatName(chat)
+            section("For the agent in $name")
+            copyLine("Copy $name prompt", "For a new Arena chat: handoff, address and token", "Blossom Bridge new Arena prompt",
+                "Wait for a connected tunnel, then copy the prompt") {
+                val main = ChatService.url
+                val token = ChatService.token(this, chat)
+                // While the main address does not answer, a live second route is the one that works.
+                val standIn = ChatService.secondUrl?.takeIf { main == null || ChatService.addressPending }
+                val url = standIn ?: main
+                val note = when {
+                    standIn != null -> ChatUi.STAND_IN_NOTE
+                    ChatService.addressPending -> ChatUi.NOT_LIVE_NOTE
+                    else -> ""
+                }
+                if (url.isNullOrBlank() || token.isNullOrBlank()) null
+                else ChatUi.newChatPrompt(url, token, note, name).also { handedOut(chat) }
             }
-            if (url.isNullOrBlank() || token.isNullOrBlank()) null else ChatUi.newChatPrompt(url, token, note)
+            copyLine("Copy $name connection", "The address and the token of $name", "Blossom Bridge connection", "The bridge is not connected yet") {
+                Connection.of(this, chat)?.also { handedOut(chat) }
+            }
         }
-        caption(
-            if (bothChats) "These are for $chatName, the chat that is open in the app. Each chat has its own token, so an Arena chat only sees the conversation you gave it."
-            else "Your phone hosts this bridge. Share these details only with an agent you trust.",
-        )
+        caption("Each chat has its own token, so an Arena chat only sees the conversation you gave it. Share these details only with an agent you trust.")
 
         section("While the address is not live")
         toggle("Second route", SecondRoute.KEY, false, {

@@ -48,9 +48,12 @@ internal object Connection {
         }
     }
 
-    /** The connection of the chat that is open in the app, as the bridge stands right now. */
-    fun current(context: Context, changed: Boolean = false): String? =
-        text(ChatService.url, ChatService.token(context), ChatService.addressPending, ChatService.secondUrl, changed)
+    /** The connection of one chat, as the bridge stands right now. */
+    fun of(context: Context, chat: Int, changed: Boolean = false): String? =
+        text(ChatService.url, ChatService.token(context, chat), ChatService.addressPending, ChatService.secondUrl, changed)
+
+    /** The connection of the chat that is open in the app. */
+    fun current(context: Context, changed: Boolean = false): String? = of(context, ChatService.current, changed)
 
     /** Android is told not to show the token in the clipboard preview. False when there was nothing to copy. */
     fun copy(context: Context, changed: Boolean = false): Boolean {
