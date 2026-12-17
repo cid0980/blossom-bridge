@@ -1406,7 +1406,7 @@ class MainActivity : Activity() {
         // A restored or corrupt marker beyond the available history must not hide future replies.
         val cursor = if (stored < 0L || (newestReply > 0L && stored > newestReply)) 0L else stored
         firstNewReply = replyIds.firstOrNull { it > cursor } ?: 0L
-        show(unreadNav, firstNewReply != 0L)
+        show(unreadNav, shared && firstNewReply != 0L)
         // A full chat lets go of its oldest message for each new one. Its row goes; the others stay as they are.
         if (count > 0 && rows.isNotEmpty()) {
             val first = data.getJSONObject(0).getLong("id")

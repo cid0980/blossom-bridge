@@ -322,38 +322,56 @@ class MainActivityTest {
     }
 
     @Test
-    fun firstNewReplyUsesASeparateExplicitPhoneCursor() {
+    fun firstNewReplyUsesASeparateExplicitTogetherCursor() {
         val app = RuntimeEnvironment.getApplication()
-        val first = inbox.add("agent", "Already caught up").getLong("id")
-        app.getSharedPreferences("settings", 0).edit().putLong(ChatUi.chatKey("caught_up_reply", 0), first).commit()
-        val second = inbox.add("agent", "A newer reply").getLong("id")
+        val room = ChatService.sharedInbox(app, ChatUi.TOGETHER)
+        val first = room.add("agent", "Already caught up", agent = 1).getLong("id")
+        val key = ChatUi.chatKey("caught_up_reply", ChatUi.TOGETHER)
+        app.getSharedPreferences("settings", 0).edit().putLong(key, first).commit()
+        val second = room.add("agent", "A newer reply", agent = 2).getLong("id")
+        ChatService.showChat(app, ChatUi.TOGETHER)
         val root = open()
         assertNotNull(text(root, "First new reply"))
         val touchTarget = (root.resources.displayMetrics.density * 48 + .5f).toInt()
         assertTrue(text(root, "First new reply")!!.minHeight >= touchTarget)
         assertTrue(text(root, "Mark caught up")!!.minHeight >= touchTarget)
-        assertEquals(first, app.getSharedPreferences("settings", 0).getLong("caught_up_reply", -1L))
+        assertEquals(first, app.getSharedPreferences("settings", 0).getLong(key, -1L))
         text(root, "First new reply")!!.performClick()
-        assertEquals(first, app.getSharedPreferences("settings", 0).getLong("caught_up_reply", -1L))
+        assertEquals(first, app.getSharedPreferences("settings", 0).getLong(key, -1L))
         text(root, "Mark caught up")!!.performClick()
-        assertEquals(second, app.getSharedPreferences("settings", 0).getLong("caught_up_reply", -1L))
+        assertEquals(second, app.getSharedPreferences("settings", 0).getLong(key, -1L))
         assertNull(text(root, "First new reply"))
-        assertEquals(0L, app.getSharedPreferences("settings", 0).getLong(ChatUi.chatKey("caught_up_reply", 1), -1L))
     }
 
     @Test
-    fun unopenedChatKeepsRepliesArrivingAfterInitialCursorSnapshot() {
+    fun privateChatsDoNotShowTheTogetherReadingControls() {
         val app = RuntimeEnvironment.getApplication()
-        val secondChat = ChatService.sharedInbox(app, 1)
-        val old = secondChat.add("agent", "Earlier reply").getLong("id")
+        for (chat in 0 until ChatUi.CHATS) {
+            val box = ChatService.sharedInbox(app, chat)
+            val old = box.add("agent", "Earlier private reply $chat").getLong("id")
+            app.getSharedPreferences("settings", 0).edit().putLong(ChatUi.chatKey("caught_up_reply", chat), old).commit()
+            box.add("agent", "New private reply $chat")
+            ChatService.showChat(app, chat)
+            val root = open()
+            assertNull(text(root, "First new reply"))
+            assertNull(text(root, "Mark caught up"))
+        }
+    }
+
+    @Test
+    fun unopenedTogetherKeepsRepliesArrivingAfterInitialCursorSnapshot() {
+        val app = RuntimeEnvironment.getApplication()
+        val room = ChatService.sharedInbox(app, ChatUi.TOGETHER)
+        val old = room.add("agent", "Earlier reply", agent = 1).getLong("id")
         open() // Initializes all chat baselines, not just the visible chat.
-        val newer = secondChat.add("agent", "New while another chat is open").getLong("id")
-        ChatService.showChat(app, 1)
-        val secondRoot = open()
-        assertNotNull(text(secondRoot, "First new reply"))
-        assertEquals(old, app.getSharedPreferences("settings", 0).getLong(ChatUi.chatKey("caught_up_reply", 1), -1L))
-        text(secondRoot, "Mark caught up")!!.performClick()
-        assertEquals(newer, app.getSharedPreferences("settings", 0).getLong(ChatUi.chatKey("caught_up_reply", 1), -1L))
+        val newer = room.add("agent", "New while another chat is open", agent = 2).getLong("id")
+        ChatService.showChat(app, ChatUi.TOGETHER)
+        val togetherRoot = open()
+        val key = ChatUi.chatKey("caught_up_reply", ChatUi.TOGETHER)
+        assertNotNull(text(togetherRoot, "First new reply"))
+        assertEquals(old, app.getSharedPreferences("settings", 0).getLong(key, -1L))
+        text(togetherRoot, "Mark caught up")!!.performClick()
+        assertEquals(newer, app.getSharedPreferences("settings", 0).getLong(key, -1L))
     }
 
     @Test
