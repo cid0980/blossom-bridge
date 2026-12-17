@@ -157,7 +157,7 @@ object ChatUi {
 
     /** The small line under a message you sent: when, whether it was corrected, and whether the agent has read it. */
     fun sentFooter(time: String, urgent: Boolean, edited: Boolean, read: Boolean): String =
-        (if (urgent) "Urgent · " else "") + time + (if (edited) " · Edited" else "") + (if (read) " · Read" else " · Not read yet")
+        (if (urgent) "Urgent · " else "") + time + " · Saved on phone" + (if (edited) " · Edited" else "") + (if (read) " · Read by agent" else " · Not read yet")
 
     /** Shown at the foot of the open step list. */
     const val WORKING_HINT = "Your agent reads new messages between steps."
@@ -320,6 +320,13 @@ object ChatUi {
 
     const val PICTURE_PREFIX = "Picture: "
     /** Setting: draw replies in bubbles beside the portrait instead of as plain text on the page. */
+    const val KEY_SENDER_LABELS = "sender_labels"
+    const val KEY_ROOMY_TEXT = "roomy_text"
+    const val KEY_BOLD_TEXT = "bold_text"
+    const val KEY_HIGH_CONTRAST = "high_contrast"
+    const val KEY_CHAT_NOTIFICATIONS = "chat_notifications"
+    const val KEY_QUIET_UNTIL = "chat_quiet_until"
+
     const val KEY_REPLY_BUBBLES = "reply_bubbles"
 
     /** A new reply writes itself out word after word. On unless Settings switches it off. */
@@ -432,6 +439,14 @@ object ChatUi {
         else -> "Arena still has the old one. Copy the new connection and paste it there."
     }
 
+    /** A safe next step for the local offline card; a retry never restarts a pending tunnel. */
+    fun offlineHelp(state: String): String = when {
+        state == "Stopped" -> "Start the bridge to send saved messages."
+        state.startsWith("Server failed") -> "Check Settings → Bridge status before trying again."
+        state.startsWith("The address") -> "The address stopped answering. Check your internet and let the bridge retry. Share a new connection if the address changes."
+        else -> "Messages stay on this phone. Check your internet and Settings → Address check. If this happens with the screen off, check Keep running → Battery use."
+    }
+
     /** Whether an agent can reach the phone right now, and on which address. */
     enum class AddressState { NONE, PENDING, STAND_IN, LIVE }
 
@@ -539,7 +554,7 @@ object ChatUi {
 
     /** The small line under a message you sent in Together: when, and which agents have read it. */
     fun sentFooterTogether(time: String, urgent: Boolean, edited: Boolean, readBy: List<Int>): String =
-        (if (urgent) "Urgent · " else "") + time + (if (edited) " · Edited" else "") +
+        (if (urgent) "Urgent · " else "") + time + " · Saved on phone" + (if (edited) " · Edited" else "") +
             (if (readBy.isEmpty()) " · Not read yet" else " · Read by " + agentList(readBy))
 
     const val TOGETHER_WELCOME = "Write here and every agent that is running gets it. They see each other's answers, so they can " +

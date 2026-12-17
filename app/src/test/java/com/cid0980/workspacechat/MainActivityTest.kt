@@ -286,6 +286,45 @@ class MainActivityTest {
     }
 
     @Test
+    fun optionalSenderNamesShowForEveryMessageAndTogetherProgressStaysOnPhone() {
+        val app = RuntimeEnvironment.getApplication()
+        app.getSharedPreferences("settings", 0).edit().putBoolean(ChatUi.KEY_SENDER_LABELS, true)
+            .putBoolean("steps_open", false).commit()
+        ChatService.showChat(app, ChatUi.TOGETHER)
+        val room = ChatService.sharedInbox(app, ChatUi.TOGETHER)
+        room.add("user", "Hello from the phone")
+        room.add("agent", "First line", agent = 2)
+        room.add("agent", "Second line", agent = 2)
+        ChatService.sides[1].lastAgentSeenMs = System.currentTimeMillis()
+        ChatService.sides[1].agentState = "working"
+        ChatService.sides[1].agentTasks = listOf(AgentTask("Checking the build", "active"))
+        val root = open()
+        assertNotNull(text(root, "You"))
+        assertEquals(2, texts(root).count { it == "Agent 2" })
+        val progress = described(root, "Agents: 1 active. Show progress")
+        assertNotNull(progress)
+        progress!!.performClick()
+        assertNotNull(find(root) { it is TextView && it.text.toString().startsWith("Agent 2 · Working · Checking the build · last seen") })
+    }
+
+    @Test
+    fun firstNewReplyUsesASeparateExplicitPhoneCursor() {
+        val app = RuntimeEnvironment.getApplication()
+        val first = inbox.add("agent", "Already caught up").getLong("id")
+        app.getSharedPreferences("settings", 0).edit().putLong(ChatUi.chatKey("caught_up_reply", 0), first).commit()
+        val second = inbox.add("agent", "A newer reply").getLong("id")
+        val root = open()
+        assertNotNull(text(root, "First new reply"))
+        assertEquals(first, app.getSharedPreferences("settings", 0).getLong("caught_up_reply", -1L))
+        text(root, "First new reply")!!.performClick()
+        assertEquals(first, app.getSharedPreferences("settings", 0).getLong("caught_up_reply", -1L))
+        text(root, "Mark caught up")!!.performClick()
+        assertEquals(second, app.getSharedPreferences("settings", 0).getLong("caught_up_reply", -1L))
+        assertNull(text(root, "First new reply"))
+        assertFalse(app.getSharedPreferences("settings", 0).contains(ChatUi.chatKey("caught_up_reply", 1)))
+    }
+
+    @Test
     fun aNewReplyWritesItselfOutWordAfterWordAndATapShowsTheRest() {
         inbox.add("agent", "This one was here before.")
         val controller = start()

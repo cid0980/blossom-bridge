@@ -96,6 +96,10 @@ class MainActivity : Activity() {
     /** Small, Normal or Large, as chosen in Settings. Only the messages follow it. */
     private val textChoice by lazy { getSharedPreferences("settings", MODE_PRIVATE).getString(ChatUi.KEY_TEXT_SIZE, null) }
     private val textScale by lazy { ChatUi.textScale(textChoice) }
+    private val senderLabels by lazy { getSharedPreferences("settings", MODE_PRIVATE).getBoolean(ChatUi.KEY_SENDER_LABELS, false) }
+    private val roomyText by lazy { getSharedPreferences("settings", MODE_PRIVATE).getBoolean(ChatUi.KEY_ROOMY_TEXT, false) }
+    private val boldText by lazy { getSharedPreferences("settings", MODE_PRIVATE).getBoolean(ChatUi.KEY_BOLD_TEXT, false) }
+    private val highContrast by lazy { getSharedPreferences("settings", MODE_PRIVATE).getBoolean(ChatUi.KEY_HIGH_CONTRAST, false) }
     /** The chat this screen shows. It stays the same until the screen is built again for another one. */
     private var chat = 0
     /** Together is on screen: the chat every agent shares. */
@@ -129,6 +133,9 @@ class MainActivity : Activity() {
     private lateinit var taskCard: LinearLayout
     private lateinit var notice: LinearLayout
     private lateinit var jump: TextView
+    private lateinit var unreadNav: LinearLayout
+    private var firstNewReply = 0L
+    private var newestReply = 0L
     private lateinit var input: EditText
     private lateinit var urgentBar: LinearLayout
     private lateinit var quoteBar: LinearLayout
@@ -255,7 +262,7 @@ class MainActivity : Activity() {
                 shared -> ChatUi.togetherStatus(online, ChatService.state, here, unread)
                 else -> ChatUi.headerStatus(online, ChatService.state, presence, now, lastSeen, unread)
             })
-            val dotColor = if (!online) Color.rgb(214, 200, 205) else if (present) Color.rgb(127, 224, 174) else Color.rgb(240, 196, 110)
+            val dotColor = if (!online) Color.rgb(214, 200, 205) else if (present && !pending) Color.rgb(127, 224, 174) else Color.rgb(240, 196, 110)
             if (dotColor != lastDotColor) { lastDotColor = dotColor; statusDot.background = oval(dotColor) }
             if (online) offlineSince = 0L else if (offlineSince == 0L) offlineSince = now
             val settings = getSharedPreferences("settings", MODE_PRIVATE)
@@ -264,7 +271,7 @@ class MainActivity : Activity() {
             val changed = !shared && !(standIn && present) && ChatUi.addressChanged(
                 ChatService.url, ChatService.agentUrl(this@MainActivity, chat), settings.getString(ChatUi.chatKey("dismissed_url", chat), null),
             )
-            renderNotice(ChatUi.notice(changed, online, now - offlineSince, present, unread, batteryAsk))
+            renderNotice(ChatUi.notice(changed, online, now - offlineSince, present || pending, unread, batteryAsk))
             showUnseen(unseenChats())
             if (inbox.revision != lastRevision) {
                 lastRevision = inbox.revision; render(inbox)
@@ -305,6 +312,24 @@ class MainActivity : Activity() {
             setOnClickListener { unseenReplies = 0; glideToEnd() }
         }
         chatArea.addView(jump, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(10) })
+        unreadNav = row().apply {
+            gravity = Gravity.CENTER; background = bg(c.surface, 16, true); elevation = dp(3).toFloat()
+            visibility = View.GONE
+            addView(label("First new reply", 12.5f, c.accent, true).apply {
+                setPadding(dp(14), dp(10), dp(14), dp(10)); minHeight = dp(44)
+                setOnClickListener { if (firstNewReply != 0L) jumpTo(firstNewReply) }
+            })
+            addView(label("Mark caught up", 12.5f, c.muted, true).apply {
+                setPadding(dp(14), dp(10), dp(14), dp(10)); minHeight = dp(44)
+                setOnClickListener {
+                    getSharedPreferences("settings", MODE_PRIVATE).edit()
+                        .putLong(ChatUi.chatKey("caught_up_reply", chat), newestReply).apply()
+                    firstNewReply = 0L; show(unreadNav, false)
+                    Toast.makeText(this@MainActivity, "Marked caught up", Toast.LENGTH_SHORT).show()
+                }
+            })
+        }
+        root.addView(unreadNav, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL })
         root.addView(chatArea, LinearLayout.LayoutParams(-1, 0, 1f))
         // Follow the newest message when content grows or the keyboard resizes the list,
         // unless the reader has scrolled away to read older messages.
@@ -965,6 +990,9 @@ class MainActivity : Activity() {
         }
         setLineSpacing(0f, 1.2f); setLinkTextColor(c.link)
         if (plainReplies) { typeface = Typeface.SERIF; textSize = 16f * textScale; setLineSpacing(0f, 1.25f) }
+        if (roomyText) setLineSpacing(0f, 1.5f)
+        if (boldText) setTypeface(typeface, Typeface.BOLD)
+        if (highContrast) setTextColor(if (dark) Color.WHITE else Color.BLACK)
         ChatUi.setLinkedText(this, styled)
         setOnLongClickListener(parts.hold)
         parts.searchable += this
@@ -1220,7 +1248,8 @@ class MainActivity : Activity() {
                 bubble.setPadding(dp(14), dp(9), dp(14), dp(10))
                 if (quote != null) bubble.addView(quoteBlock(quote, true), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(7) })
                 bubble.addView(label("", 15.5f * textScale, c.onBubble).apply {
-                    setLineSpacing(0f, 1.15f); setLinkTextColor(c.onBubble)
+                    setLineSpacing(0f, if (roomyText) 1.5f else 1.15f); setLinkTextColor(c.onBubble)
+                    if (boldText) setTypeface(typeface, Typeface.BOLD)
                     ChatUi.setLinkedText(this, text); setOnLongClickListener(parts.hold)
                     parts.searchable += this
                 })
@@ -1236,10 +1265,13 @@ class MainActivity : Activity() {
         line.addView(bubble, LinearLayout.LayoutParams(if (plain) -1 else -2, -2))
         // In Together every reply says which agent wrote it.
         val who = if (agent) m.optInt("agent") else 0
-        val name = if (shared && agent) label(if (who > 0) ChatUi.agentLabel(who) else "Agent", 12f, c.accent, true).apply {
-            setPadding(dp(if (plainReplies) 4 else 36), 0, 0, dp(3))
+        val senderName = if (!agent) "You" else if (shared && who > 0) ChatUi.agentLabel(who) else if (shared) "Agent" else ChatUi.agentLabel(chat + 1)
+        val name = if (senderLabels || (shared && agent)) label(senderName, 12f, c.accent, true).apply {
+            setPadding(dp(if (agent && !plainReplies) 36 else 4), 0, dp(4), dp(3))
         } else null
-        if (name != null) container.addView(name, LinearLayout.LayoutParams(-2, -2))
+        if (name != null) container.addView(name, LinearLayout.LayoutParams(-2, -2).apply {
+            gravity = if (agent) Gravity.START else Gravity.END
+        })
         container.addView(line, LinearLayout.LayoutParams(-1, -2))
         val offered = if (agent) m.optJSONArray("choices") else null
         val choices = if (offered != null && offered.length() > 0) choiceButtons(id, offered) else null
@@ -1270,7 +1302,7 @@ class MainActivity : Activity() {
             val r = rows[i]
             val next = rows.getOrNull(i + 1)
             // The name stands once above what one agent wrote in a row.
-            r.name?.let { show(it, !joined) }
+            r.name?.let { show(it, senderLabels || !joined) }
             show(r.dayLabel, r.dayKey != lastDay)
             if (r.dayKey != lastDay) setText(r.dayLabel, when (r.dayKey) { today -> "Today"; yesterday -> "Yesterday"; else -> r.dayText })
             lastDay = r.dayKey
@@ -1311,6 +1343,19 @@ class MainActivity : Activity() {
     private fun render(inbox: Inbox) {
         val data = inbox.messages()
         val count = data.length()
+        // This is a phone-viewed cursor, not the agent's acknowledgement of your messages.
+        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+        val cursorKey = ChatUi.chatKey("caught_up_reply", chat)
+        val replyIds = (0 until count).map { data.getJSONObject(it) }
+            .filter { it.optString("from") == "agent" }.map { it.optLong("id") }
+        newestReply = replyIds.maxOrNull() ?: 0L
+        // On upgrade, older history is not classified as unread.
+        if (!prefs.contains(cursorKey)) prefs.edit().putLong(cursorKey, newestReply).apply()
+        val stored = runCatching { prefs.getLong(cursorKey, 0L) }.getOrDefault(0L)
+        // A restored or corrupt marker beyond the available history must not hide future replies.
+        val cursor = if (stored < 0L || (newestReply > 0L && stored > newestReply)) 0L else stored
+        firstNewReply = replyIds.firstOrNull { it > cursor } ?: 0L
+        show(unreadNav, firstNewReply != 0L)
         // A full chat lets go of its oldest message for each new one. Its row goes; the others stay as they are.
         if (count > 0 && rows.isNotEmpty()) {
             val first = data.getJSONObject(0).getLong("id")
@@ -1365,7 +1410,8 @@ class MainActivity : Activity() {
     /** The card above the typing box: the bridge got a new address, the bridge is offline, or nobody is listening. */
     private fun renderNotice(kind: ChatUi.Notice) {
         val standIn = ChatService.secondUrl != null && (ChatService.url == null || ChatService.addressPending)
-        val detail = ChatUi.addressCardDetail(ChatService.addressPending, standIn)
+        val detail = if (kind == ChatUi.Notice.OFFLINE) ChatUi.offlineHelp(ChatService.state)
+            else ChatUi.addressCardDetail(ChatService.addressPending, standIn)
         if (kind == lastNotice && detail == lastNoticeDetail) return
         lastNotice = kind; lastNoticeDetail = detail
         notice.removeAllViews()
@@ -1395,7 +1441,7 @@ class MainActivity : Activity() {
             }
             ChatUi.Notice.OFFLINE -> {
                 head.addView(picture(R.drawable.character_offline, 14, "Assistant asleep"), LinearLayout.LayoutParams(dp(44), dp(44)))
-                head.addView(words("The bridge is offline", "Your messages are saved on this phone while it reconnects."),
+                head.addView(words("The bridge is offline", detail),
                     LinearLayout.LayoutParams(0, -2, 1f))
                 notice.addView(head)
             }
@@ -1697,7 +1743,61 @@ class MainActivity : Activity() {
      * Task card above the typing box. Closed, it is one bar: the progress ring, the current step and what
      * comes next. Open, the bar turns into a plain header and the steps unfold under it, each named once.
      */
+    /** A phone-only overview. Other agents still cannot read another chat's task details. */
+    private fun renderTogetherTasks() {
+        val now = System.currentTimeMillis()
+        val sides = ChatService.sides.take(ChatUi.CHATS)
+        val presences = sides.map { ChatUi.presence(now, it.lastAgentSeenMs, it.agentState) }
+        val visible = sides.any { it.lastAgentSeenMs > 0L }
+        val key = "shared:$visible:$tasksExpanded:$compact:" + sides.mapIndexed { i, side ->
+            "${presences[i]}:${side.agentMessage}:${side.agentTasks}:${side.agentStepMs}:${side.lastAgentSeenMs / 60_000L}:${now / 60_000L}"
+        }.joinToString("|")
+        if (key == lastTaskKey) return
+        lastTaskKey = key
+        taskCard.removeAllViews()
+        show(taskCard, visible)
+        if (!visible) return
+        val active = presences.count { it == ChatUi.Presence.WORKING || it == ChatUi.Presence.LISTENING }
+        val expanded = tasksExpanded && !compact
+        val panel = col().apply { background = bg(c.surface, 18, true); elevation = dp(2).toFloat() }
+        val head = row().apply { setPadding(dp(14), dp(10), dp(10), dp(10)) }
+        head.addView(label("Agents · $active active", 14f, c.ink, true), LinearLayout.LayoutParams(0, -2, 1f))
+        head.addView(icon(IconDrawable.Kind.DOWN, c.muted, if (expanded) "Hide agent progress" else "Show agent progress").apply {
+            rotation = if (expanded) 180f else 0f
+        }, LinearLayout.LayoutParams(dp(36), dp(36)))
+        head.contentDescription = "Agents: $active active. " + if (expanded) "Hide progress" else "Show progress"
+        head.setOnClickListener {
+            if (compact) {
+                tasksExpanded = true
+                (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(input.windowToken, 0)
+            } else tasksExpanded = !tasksExpanded
+            getSharedPreferences("settings", MODE_PRIVATE).edit().putBoolean("steps_open", tasksExpanded).apply()
+            lastTaskKey = ""
+            renderTogetherTasks()
+        }
+        panel.addView(head)
+        if (expanded) sides.forEachIndexed { index, side ->
+            val presence = presences[index]
+            val text = when (presence) {
+                ChatUi.Presence.WORKING -> {
+                    val step = ChatUi.currentStep(side.agentState, side.agentTasks, side.agentMessage)
+                    val progress = if (step.isBlank()) "Working" else "Working · $step"
+                    val duration = if (side.agentStepMs > 0L) " · ${ChatUi.waited(now - side.agentStepMs)}" else ""
+                    "$progress$duration · last seen ${ChatUi.ago(now, side.lastAgentSeenMs)}"
+                }
+                ChatUi.Presence.LISTENING -> "Listening · last seen ${ChatUi.ago(now, side.lastAgentSeenMs)}"
+                ChatUi.Presence.AWAY -> "No recent contact · last seen ${ChatUi.ago(now, side.lastAgentSeenMs)}"
+                ChatUi.Presence.NEVER -> "Not connected yet"
+            }
+            panel.addView(label("Agent ${index + 1} · $text", 12.5f, c.ink).apply {
+                setPadding(dp(14), dp(5), dp(14), dp(7))
+            })
+        }
+        taskCard.addView(panel, LinearLayout.LayoutParams(-1, -2))
+    }
+
     private fun renderTasks(working: Boolean) {
+        if (shared) { renderTogetherTasks(); return }
         val tasks = if (working) ChatService.agentTasks else emptyList()
         // The card counts the minutes of the current step, so it is drawn again when the minute changes.
         val running = if (working && ChatService.agentStepMs > 0L) System.currentTimeMillis() - ChatService.agentStepMs else 0L
@@ -1896,7 +1996,11 @@ class MainActivity : Activity() {
         super.onResume()
         val settings = getSharedPreferences("settings", MODE_PRIVATE)
         val stale = settings.getBoolean("dark", false) != dark || settings.getBoolean(ChatUi.KEY_REPLY_BUBBLES, false) == plainReplies ||
-            settings.getString(ChatUi.KEY_TEXT_SIZE, null) != textChoice || chat != ChatService.current
+            settings.getString(ChatUi.KEY_TEXT_SIZE, null) != textChoice ||
+            settings.getBoolean(ChatUi.KEY_SENDER_LABELS, false) != senderLabels ||
+            settings.getBoolean(ChatUi.KEY_ROOMY_TEXT, false) != roomyText ||
+            settings.getBoolean(ChatUi.KEY_BOLD_TEXT, false) != boldText ||
+            settings.getBoolean(ChatUi.KEY_HIGH_CONTRAST, false) != highContrast || chat != ChatService.current
         if (stale) { recreate(); return }
         ChatService.chatVisible = true
         ChatService.chatOpened(this, chat)

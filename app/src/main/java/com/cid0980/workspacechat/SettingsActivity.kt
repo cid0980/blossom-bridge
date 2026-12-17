@@ -14,6 +14,8 @@ import android.graphics.drawable.RippleDrawable
 import android.os.Handler
 import android.os.Looper
 import android.text.TextUtils
+import android.text.Editable
+import android.text.TextWatcher
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -445,6 +447,18 @@ class SettingsActivity : Activity() {
         toggle("Replies write themselves out", ChatUi.KEY_TYPE_OUT, true, {
             if (it) "A new reply appears word after word; a tap shows the rest" else "A new reply appears all at once"
         })
+        toggle("Show sender names", ChatUi.KEY_SENDER_LABELS, false, {
+            if (it) "Every message shows who sent it" else "Together shows agent names above each group"
+        })
+        toggle("Roomier message text", ChatUi.KEY_ROOMY_TEXT, false, {
+            if (it) "More space between lines in messages" else "Standard message line spacing"
+        })
+        toggle("Stronger message text", ChatUi.KEY_BOLD_TEXT, false, {
+            if (it) "Message text is easier to distinguish" else "Standard message weight"
+        })
+        toggle("Higher message contrast", ChatUi.KEY_HIGH_CONTRAST, false, {
+            if (it) "Replies use a stronger foreground color" else "Replies use the blossom palette"
+        })
         caption("Blossom pink in light mode, deep plum in dark mode. Your own messages always sit in a bubble.")
 
         section("Text size")
@@ -480,10 +494,31 @@ class SettingsActivity : Activity() {
             if (it) "A notification when a new address starts answering" else "No notification; the chat and Settings still say so"
         })
         caption("A new address can take minutes to answer. This tells you when your agent can use it.")
+        section("Chat alerts")
+        for (chat in 0..ChatUi.TOGETHER) {
+            val name = ChatUi.chatName(chat)
+            toggle("$name alerts", ChatUi.chatKey(ChatUi.KEY_CHAT_NOTIFICATIONS, chat), true, {
+                if (it) "New replies can notify you" else "Replies are saved without a notification"
+            })
+            val key = ChatUi.chatKey(ChatUi.KEY_QUIET_UNTIL, chat)
+            val until = prefs.getLong(key, 0L)
+            val quiet = until > System.currentTimeMillis()
+            line("$name quiet for one hour", if (quiet) "Quiet is on; tap to end it" else "Tap to pause reply alerts for one hour", null) {
+                prefs.edit().putLong(key, if (quiet) 0L else System.currentTimeMillis() + 60 * 60_000L).apply()
+                show()
+            }
+        }
+        caption("Quiet does not erase unread messages or silence bridge and security notices. Notification permission still follows Android settings.")
     }
 
     private fun connection() {
         shownRunning = ChatService.state != "Stopped"
+        section("Getting started")
+        line("1 · Start the bridge", "Turn it on in the chat; wait for the address to answer", null, null)
+        line("2 · Copy a connection", "Choose the chat below and keep its token private", null, null)
+        line("3 · Paste it into Arena", "An agent listens only while its Arena turn is active", null, null)
+        open("4 · Keep running", "Review battery settings for screen-off use") { go(RUNNING) }
+        caption("This checklist is optional. A reachable address does not by itself mean an agent is listening.")
         section("Now")
         statusRow(null)
         // The bridge asks for its own address once a minute; this row says what came back.
@@ -723,16 +758,58 @@ class SettingsActivity : Activity() {
             ask(clear, "The list is emptied. No file is touched.", confirm = "Clear", cancel = "Keep", danger = true) { log.clear(); show() }
         }
         caption("Kept on this phone only. Your agent cannot read this list or clear it.")
+        section("Find activity")
+        val search = EditText(this).apply {
+            hint = "Search activity or file name"
+            contentDescription = "Search local activity"
+            setSingleLine(true)
+            setTextColor(ink); setHintTextColor(muted)
+            setPadding(dp(16), dp(8), dp(16), dp(8)); minimumHeight = dp(52)
+        }
+        group!!.addView(search, LinearLayout.LayoutParams(-1, -2))
+        caption("Search only filters this list on your phone. Clearing the list always clears all entries, not files.")
         section("Newest first")
+        val entryGroup = group!!
+        val result = text("", 13f, muted).apply { setPadding(dp(16), dp(8), dp(16), dp(8)) }
+        entryGroup.addView(result)
         val now = System.currentTimeMillis()
         val storage = PhoneStorage(this)
+        // Keep the row and separator together so filtering does not leave empty lines.
+        val shown = ArrayList<Pair<View, String>>()
         for (entry in entries) {
-            // A delete request says how you answered it, looked up now rather than when it was asked.
             val answer = if (entry.deleteRequest <= 0L) "" else
                 ActivityLog.deleteWords(runCatching { storage.deleteRequest(entry.deleteRequest).getString("state") }.getOrNull())
             val detail = listOf(answer, entry.detail, ChatUi.clock(entry.timeMs, now)).filter { it.isNotEmpty() }.joinToString(" · ")
-            line(entry.title, detail, null, null)
+            val row = line(entry.title, detail, null, null)
+            val index = entryGroup.indexOfChild(row.box)
+            val separator = if (index > 0) entryGroup.getChildAt(index - 1) else null
+            val holder = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            if (separator != null) { entryGroup.removeView(separator); holder.addView(separator) }
+            entryGroup.removeView(row.box)
+            holder.addView(row.box)
+            entryGroup.addView(holder)
+            shown += holder to "${entry.title} $detail"
         }
+        fun filterActivity(query: String) {
+            val needle = query.trim()
+            var count = 0
+            shown.forEach { (view, words) ->
+                val matches = needle.isEmpty() || words.contains(needle, ignoreCase = true)
+                view.visibility = if (matches) View.VISIBLE else View.GONE
+                if (matches) count++
+            }
+            result.text = when {
+                count == 0 -> "No matching activity"
+                needle.isEmpty() -> "${entries.size} ${if (entries.size == 1) "entry" else "entries"}"
+                else -> "$count of ${entries.size} entries"
+            }
+        }
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = filterActivity(s?.toString().orEmpty())
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
+        filterActivity("")
     }
 
     private fun about() {

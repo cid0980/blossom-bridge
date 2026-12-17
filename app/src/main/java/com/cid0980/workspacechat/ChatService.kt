@@ -354,7 +354,13 @@ class ChatService : Service() {
                 side.unseen += ReplyLine(text, System.currentTimeMillis(), false, agent)
                 while (side.unseen.size > MAX_NOTIFIED_REPLIES) side.unseen.removeAt(0)
             }
-            showReplies(context, choices, quiet = false, chat = chat)
+            val prefs = settings(context)
+            val enabled = prefs.getBoolean(ChatUi.chatKey(ChatUi.KEY_CHAT_NOTIFICATIONS, chat), true)
+            val quietUntil = prefs.getLong(ChatUi.chatKey(ChatUi.KEY_QUIET_UNTIL, chat), 0L)
+            if (enabled && System.currentTimeMillis() >= quietUntil) {
+                showReplies(context, choices, quiet = false, chat = chat)
+            }
+            // Quieting alerts does not discard unseen messages or affect bridge/security notices.
             StatusWidget.refresh(context)
         }
 

@@ -65,6 +65,30 @@ class ReplyNotificationTest {
     }
 
     @Test
+    fun quietModeKeepsTheUnseenCountAndDoesNotSuppressOtherChats() {
+        val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
+        val key = ChatUi.chatKey(ChatUi.KEY_QUIET_UNTIL, 0)
+        val enabledKey = ChatUi.chatKey(ChatUi.KEY_CHAT_NOTIFICATIONS, 0)
+        prefs.edit().putLong(key, System.currentTimeMillis() + 60_000L).commit()
+        try {
+            ChatService.notifyReply(app, "Quiet reply", chat = 0)
+            assertNull(shown())
+            assertEquals(1, ChatService.sides[0].unseenCount)
+            prefs.edit().putLong(key, 0L).commit()
+            ChatService.notifyReply(app, "Alert after quiet", chat = 0)
+            assertEquals(2, shown()!!.number)
+            ChatService.chatOpened(app, 0)
+            prefs.edit().putBoolean(enabledKey, false).commit()
+            ChatService.notifyReply(app, "Disabled", chat = 0)
+            assertNull(shown())
+            assertEquals(1, ChatService.sides[0].unseenCount)
+        } finally {
+            prefs.edit().remove(key).remove(enabledKey).commit()
+            ChatService.chatOpened(app, 0)
+        }
+    }
+
+    @Test
     fun previewsCanBeTurnedOff() {
         val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
         prefs.edit().putBoolean("notify_preview", false).commit()

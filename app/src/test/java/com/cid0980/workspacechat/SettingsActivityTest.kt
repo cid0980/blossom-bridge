@@ -519,6 +519,29 @@ class SettingsActivityTest {
     }
 
     @Test
+    fun activitySearchOnlyFiltersTheLocalList() {
+        val log = ActivityLog.shared(app)
+        log.add("Listed a folder", "Download", now = 1L)
+        log.add("Opened a file", "Download / Notes.txt", now = 2L)
+        val root = open(SettingsActivity.ACTIVITY)
+        val search = find(root) { it is android.widget.EditText && it.contentDescription == "Search local activity" } as android.widget.EditText
+        val opened = rowOf(root, "Opened a file").parent as View
+        val listed = rowOf(root, "Listed a folder").parent as View
+        search.setText("NOTES")
+        assertEquals(View.VISIBLE, opened.visibility)
+        assertEquals(View.GONE, listed.visibility)
+        assertNotNull(text(root, "1 of 2 entries"))
+        assertEquals(2, log.list().size)
+        search.setText("not found")
+        assertEquals(View.GONE, opened.visibility)
+        assertNotNull(text(root, "No matching activity"))
+        search.setText("")
+        assertEquals(View.VISIBLE, opened.visibility)
+        assertEquals(View.VISIBLE, listed.visibility)
+        assertEquals(2, log.list().size)
+    }
+
+    @Test
     fun activityListsWhatTheAgentDidAndOnlyYouClearIt() {
         val empty = open(SettingsActivity.ACTIVITY)
         assertNotNull(text(empty, "Nothing yet"))

@@ -18,6 +18,15 @@ class ChatUiTest {
     private val now = 1_000_000_000L
 
     @Test
+    fun offlineHelpOffersSafeNextSteps() {
+        assertTrue(ChatUi.offlineHelp("Stopped").contains("Start the bridge"))
+        assertTrue(ChatUi.offlineHelp("Server failed").contains("Bridge status"))
+        assertTrue(ChatUi.offlineHelp("The address stopped answering").contains("let the bridge retry"))
+        assertTrue(ChatUi.offlineHelp("Disconnected").contains("Battery use"))
+        assertFalse(ChatUi.offlineHelp("Disconnected").contains("restart", ignoreCase = true))
+    }
+
+    @Test
     fun theCirclesStandOnTheScreenInTheOrderOfTheChatsWhereverTheFingerIs() {
         val width = 1080f; val height = 2200f; val radius = 420f; val margin = 110f
         // The drop-down is at the top; a finger in a corner or at an edge is the hard case.
@@ -84,8 +93,8 @@ class ChatUiTest {
         assertEquals("Offline · messages are saved", ChatUi.togetherStatus(false, "Stopped", listOf(1), 0))
         assertEquals("Starting", ChatUi.togetherStatus(false, "Starting", emptyList(), 0))
 
-        assertEquals("10:04 · Not read yet", ChatUi.sentFooterTogether("10:04", false, false, emptyList()))
-        assertEquals("Urgent · 10:04 · Edited · Read by Agents 1 and 3", ChatUi.sentFooterTogether("10:04", true, true, listOf(1, 3)))
+        assertEquals("10:04 · Saved on phone · Not read yet", ChatUi.sentFooterTogether("10:04", false, false, emptyList()))
+        assertEquals("Urgent · 10:04 · Saved on phone · Edited · Read by Agents 1 and 3", ChatUi.sentFooterTogether("10:04", true, true, listOf(1, 3)))
 
         assertEquals("Together", ChatUi.chatName(ChatUi.TOGETHER))
         assertEquals("Agent 2 · Together", ChatUi.agentName(ChatUi.TOGETHER, true, 2))
@@ -423,8 +432,8 @@ class ChatUiTest {
 
     @Test
     fun theLineUnderYourMessageSaysEditedAndRead() {
-        assertEquals("9:41 AM · Not read yet", ChatUi.sentFooter("9:41 AM", urgent = false, edited = false, read = false))
-        assertEquals("9:41 AM · Edited · Not read yet", ChatUi.sentFooter("9:41 AM", urgent = false, edited = true, read = false))
-        assertEquals("Urgent · 9:41 AM · Edited · Read", ChatUi.sentFooter("9:41 AM", urgent = true, edited = true, read = true))
+        assertEquals("9:41 AM · Saved on phone · Not read yet", ChatUi.sentFooter("9:41 AM", urgent = false, edited = false, read = false))
+        assertEquals("9:41 AM · Saved on phone · Edited · Not read yet", ChatUi.sentFooter("9:41 AM", urgent = false, edited = true, read = false))
+        assertEquals("Urgent · 9:41 AM · Saved on phone · Edited · Read by agent", ChatUi.sentFooter("9:41 AM", urgent = true, edited = true, read = true))
     }
 }
