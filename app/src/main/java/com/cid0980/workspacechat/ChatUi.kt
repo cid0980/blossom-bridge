@@ -11,7 +11,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /** Blossom palette shared by the chat and settings screens: soft pink by day, deep plum at night. */
-class Palette(dark: Boolean) {
+class Palette(dark: Boolean, strongBubbles: Boolean = false) {
     val canvas = if (dark) Color.rgb(30, 23, 26) else Color.rgb(255, 245, 248)
     val canvasEnd = if (dark) Color.rgb(37, 27, 31) else Color.rgb(252, 232, 238)
     /** The page behind the chat at about mid-height, for what has to fade into it. */
@@ -21,8 +21,8 @@ class Palette(dark: Boolean) {
     /** Agent bubbles, cards and the composer. */
     val surface = if (dark) Color.rgb(46, 36, 40) else Color.WHITE
     /** Your bubbles run from [bubble] to [bubbleEnd]; text on them is [onBubble]. */
-    val bubble = if (dark) Color.rgb(172, 70, 97) else Color.rgb(208, 88, 116)
-    val bubbleEnd = if (dark) Color.rgb(147, 56, 80) else Color.rgb(186, 70, 98)
+    val bubble = if (strongBubbles) Color.rgb(94, 22, 52) else if (dark) Color.rgb(172, 70, 97) else Color.rgb(208, 88, 116)
+    val bubbleEnd = if (strongBubbles) Color.rgb(66, 14, 38) else if (dark) Color.rgb(147, 56, 80) else Color.rgb(186, 70, 98)
     val onBubble = Color.WHITE
     val chip = if (dark) Color.rgb(60, 44, 50) else Color.rgb(253, 230, 236)
     val line = if (dark) Color.rgb(72, 55, 61) else Color.rgb(243, 208, 217)
@@ -156,8 +156,10 @@ object ChatUi {
     }
 
     /** The small line under a message you sent: when, whether it was corrected, and whether the agent has read it. */
-    fun sentFooter(time: String, urgent: Boolean, edited: Boolean, read: Boolean): String =
-        (if (urgent) "Urgent · " else "") + time + " · Saved on phone" + (if (edited) " · Edited" else "") + (if (read) " · Read by agent" else " · Not read yet")
+    fun sentFooter(time: String, urgent: Boolean, edited: Boolean, read: Boolean, readBeforeEdit: Boolean = false): String =
+        (if (urgent) "Urgent · " else "") + time + " · Saved on phone" +
+            (if (edited && readBeforeEdit) " · Edited after earlier version was read" else if (edited) " · Edited" else "") +
+            (if (read) " · Read by agent" else " · Not read yet")
 
     /** Shown at the foot of the open step list. */
     const val WORKING_HINT = "Your agent reads new messages between steps."
@@ -319,7 +321,21 @@ object ChatUi {
     }
 
     const val PICTURE_PREFIX = "Picture: "
-    /** Setting: draw replies in bubbles beside the portrait instead of as plain text on the page. */
+    /** Textual markers remain distinguishable without color or a screen reader. */
+    fun senderMarker(agent: Boolean, number: Int): String = when {
+        !agent -> "[You]"
+        number in 1..3 -> "[A$number]"
+        else -> "[Agent]"
+    }
+
+    fun senderColor(dark: Boolean, agent: Boolean, number: Int): Int = if (!agent) {
+        if (dark) Color.rgb(240, 185, 208) else Color.rgb(103, 59, 116)
+    } else when (number) {
+        2 -> if (dark) Color.rgb(144, 210, 223) else Color.rgb(34, 93, 107)
+        3 -> if (dark) Color.rgb(237, 207, 126) else Color.rgb(100, 88, 0)
+        else -> if (dark) Color.rgb(255, 184, 169) else Color.rgb(147, 65, 75)
+    }
+
     const val KEY_SENDER_LABELS = "sender_labels"
     const val KEY_ROOMY_TEXT = "roomy_text"
     const val KEY_BOLD_TEXT = "bold_text"
@@ -553,8 +569,9 @@ object ChatUi {
     }
 
     /** The small line under a message you sent in Together: when, and which agents have read it. */
-    fun sentFooterTogether(time: String, urgent: Boolean, edited: Boolean, readBy: List<Int>): String =
-        (if (urgent) "Urgent · " else "") + time + " · Saved on phone" + (if (edited) " · Edited" else "") +
+    fun sentFooterTogether(time: String, urgent: Boolean, edited: Boolean, readBy: List<Int>, readBeforeEdit: Boolean = false): String =
+        (if (urgent) "Urgent · " else "") + time + " · Saved on phone" +
+            (if (edited && readBeforeEdit) " · Edited after earlier version was read" else if (edited) " · Edited" else "") +
             (if (readBy.isEmpty()) " · Not read yet" else " · Read by " + agentList(readBy))
 
     const val TOGETHER_WELCOME = "Write here and every agent that is running gets it. They see each other's answers, so they can " +

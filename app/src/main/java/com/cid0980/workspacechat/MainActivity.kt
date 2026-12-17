@@ -82,7 +82,7 @@ class MainActivity : Activity() {
         /** Answer buttons under an agent message, the text views search looks through, and how to unfold a long reply. */
         val choices: View?, val searchable: List<TextView>, val open: (() -> Unit)?,
         /** In Together: the number of the agent that wrote this, and the label that says so. */
-        val who: Int = 0, val name: TextView? = null,
+        val who: Int = 0, val name: TextView? = null, val readBeforeEdit: Boolean = false,
     ) {
         var tail: Boolean? = null
         /** In Together: the agents that have read this message. */
@@ -90,7 +90,7 @@ class MainActivity : Activity() {
     }
 
     private val dark by lazy { getSharedPreferences("settings", MODE_PRIVATE).getBoolean("dark", false) }
-    private val c by lazy { Palette(dark) }
+    private val c by lazy { Palette(dark, strongBubbles = highContrast) }
     /** Replies are plain serif text on the page unless Settings asks for bubbles. */
     private val plainReplies by lazy { !getSharedPreferences("settings", MODE_PRIVATE).getBoolean(ChatUi.KEY_REPLY_BUBBLES, false) }
     /** Small, Normal or Large, as chosen in Settings. Only the messages follow it. */
@@ -1314,7 +1314,10 @@ class MainActivity : Activity() {
         // In Together every reply says which agent wrote it.
         val who = if (agent) m.optInt("agent") else 0
         val senderName = if (!agent) "You" else if (shared && who > 0) ChatUi.agentLabel(who) else if (shared) "Agent" else ChatUi.agentLabel(chat + 1)
-        val name = if (senderLabels || (shared && agent)) label(senderName, 12f, c.accent, true).apply {
+        val senderNumber = if (shared) who else chat + 1
+        val senderDisplay = if (senderLabels) "${ChatUi.senderMarker(agent, senderNumber)} $senderName" else senderName
+        val senderColor = if (senderLabels) ChatUi.senderColor(dark, agent, senderNumber) else c.accent
+        val name = if (senderLabels || (shared && agent)) label(senderDisplay, 12f, senderColor, true).apply {
             setPadding(dp(if (agent && !plainReplies) 36 else 4), 0, dp(4), dp(3))
         } else null
         if (name != null) container.addView(name, LinearLayout.LayoutParams(-2, -2).apply {
@@ -1336,7 +1339,7 @@ class MainActivity : Activity() {
         return Row(
             id, agent, time.time, m.optBoolean("urgent"), m.optBoolean("acknowledged"), m.optLong("edited_ms"),
             dayKeyFormat.format(time), dayTextFormat.format(time), style, container, dayLabel, bubble, avatar, footer,
-            plain, choices, parts.searchable, open, who, name,
+            plain, choices, parts.searchable, open, who, name, m.optBoolean("read_before_edit"),
         )
     }
 
@@ -1364,8 +1367,8 @@ class MainActivity : Activity() {
                 val time = clock.format(Date(r.timeMs))
                 setText(r.footer, when {
                     r.agent -> time
-                    shared -> ChatUi.sentFooterTogether(time, r.urgent, r.editedMs != 0L, r.readBy)
-                    else -> ChatUi.sentFooter(time, r.urgent, r.editedMs != 0L, r.acknowledged)
+                    shared -> ChatUi.sentFooterTogether(time, r.urgent, r.editedMs != 0L, r.readBy, r.readBeforeEdit)
+                    else -> ChatUi.sentFooter(time, r.urgent, r.editedMs != 0L, r.acknowledged, r.readBeforeEdit)
                 })
                 r.footer.setTextColor(if (r.urgent && !r.agent) c.accent else c.muted)
             }

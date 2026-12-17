@@ -15,6 +15,35 @@ import org.robolectric.RuntimeEnvironment
 
 @RunWith(RobolectricTestRunner::class)
 class ChatUiTest {
+    @Test fun senderMarkersAreDistinctWithoutColor() {
+        assertEquals("[You]", ChatUi.senderMarker(false, 1))
+        assertEquals("[A1]", ChatUi.senderMarker(true, 1))
+        assertEquals("[A2]", ChatUi.senderMarker(true, 2))
+        assertEquals("[A3]", ChatUi.senderMarker(true, 3))
+        assertEquals("[Agent]", ChatUi.senderMarker(true, 0))
+        for (dark in listOf(false, true)) {
+            val colors = listOf(ChatUi.senderColor(dark, false, 0)) + (1..3).map { ChatUi.senderColor(dark, true, it) }
+            assertEquals(4, colors.distinct().size)
+            val p = Palette(dark)
+            for (foreground in colors) for (background in listOf(p.canvas, p.canvasEnd)) {
+                val a = android.graphics.Color.luminance(foreground).toDouble()
+                val b = android.graphics.Color.luminance(background).toDouble()
+                assertTrue((maxOf(a, b) + .05) / (minOf(a, b) + .05) >= 4.5)
+            }
+        }
+    }
+
+    @Test fun strongerBubblesMeetContrastInBothThemes() {
+        for (dark in listOf(false, true)) {
+            val p = Palette(dark, strongBubbles = true)
+            assertEquals(android.graphics.Color.WHITE, p.onBubble)
+            for (bg in listOf(p.bubble, p.bubbleEnd)) {
+                assertTrue(1.05 / (android.graphics.Color.luminance(bg) + 0.05) >= 7.0)
+            }
+            assertTrue(Palette(dark).bubble != p.bubble)
+        }
+    }
+
     private val now = 1_000_000_000L
 
     @Test
@@ -435,5 +464,7 @@ class ChatUiTest {
         assertEquals("9:41 AM · Saved on phone · Not read yet", ChatUi.sentFooter("9:41 AM", urgent = false, edited = false, read = false))
         assertEquals("9:41 AM · Saved on phone · Edited · Not read yet", ChatUi.sentFooter("9:41 AM", urgent = false, edited = true, read = false))
         assertEquals("Urgent · 9:41 AM · Saved on phone · Edited · Read by agent", ChatUi.sentFooter("9:41 AM", urgent = true, edited = true, read = true))
+        assertEquals("9:41 AM · Saved on phone · Edited after earlier version was read · Not read yet", ChatUi.sentFooter("9:41 AM", false, true, false, readBeforeEdit = true))
+        assertEquals("9:41 AM · Saved on phone · Edited after earlier version was read · Read by Agent 2", ChatUi.sentFooterTogether("9:41 AM", false, true, listOf(2), readBeforeEdit = true))
     }
 }

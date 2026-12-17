@@ -457,7 +457,7 @@ class SettingsActivity : Activity() {
             if (it) "Message text is easier to distinguish" else "Standard message weight"
         })
         toggle("Higher message contrast", ChatUi.KEY_HIGH_CONTRAST, false, {
-            if (it) "Replies use a stronger foreground color" else "Replies use the blossom palette"
+            if (it) "Darker message bubbles and stronger reply text" else "Messages use the blossom palette"
         })
         caption("Blossom pink in light mode, deep plum in dark mode. Your own messages always sit in a bubble.")
 
