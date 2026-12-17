@@ -554,6 +554,33 @@ class SettingsActivityTest {
     }
 
     @Test
+    fun activityTypeAndSearchFiltersCombineWithoutDeletingEntries() {
+        val log = ActivityLog.shared(app)
+        log.add("Listed a folder", "Download", now = 1L)
+        log.add("Opened a file", "Download / Notes.txt", now = 2L)
+        log.add("Tried to add a file", "Download / Other.txt · refused", now = 3L)
+        val root = open(SettingsActivity.ACTIVITY)
+        val search = find(root) { it is android.widget.EditText && it.contentDescription == "Search local activity" } as android.widget.EditText
+        val opened = rowOf(root, "Opened a file").parent as View
+        val listed = rowOf(root, "Listed a folder").parent as View
+        val tried = rowOf(root, "Tried to add a file").parent as View
+        rowOf(root, "Type").performClick() // Files
+        assertEquals(View.VISIBLE, opened.visibility)
+        assertEquals(View.GONE, listed.visibility)
+        assertEquals(View.VISIBLE, tried.visibility)
+        search.setText("notes")
+        assertEquals(View.VISIBLE, opened.visibility)
+        assertEquals(View.GONE, tried.visibility)
+        assertNotNull(text(root, "1 of 3 entries"))
+        rowOf(root, "Type").performClick() // Folders
+        assertEquals(View.GONE, opened.visibility)
+        assertEquals(View.GONE, listed.visibility)
+        search.setText("")
+        assertEquals(View.VISIBLE, listed.visibility)
+        assertEquals(3, log.list().size)
+    }
+
+    @Test
     fun activityListsWhatTheAgentDidAndOnlyYouClearIt() {
         val empty = open(SettingsActivity.ACTIVITY)
         assertNotNull(text(empty, "Nothing yet"))

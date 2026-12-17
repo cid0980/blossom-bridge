@@ -540,7 +540,7 @@ class MainActivity : Activity() {
         titles.addView(pill, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) })
         bar.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
         bar.addView(icon(IconDrawable.Kind.MENU, Color.WHITE, "Menu").apply { setOnClickListener { showMenu(it) } },
-            LinearLayout.LayoutParams(dp(48), dp(44)))
+            LinearLayout.LayoutParams(dp(48), dp(48)))
         header.addView(bar, FrameLayout.LayoutParams(-1, -1))
         header.addView(buildChatSwitch(), FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { topMargin = dp(10); marginEnd = dp(12) })
         return header
@@ -589,7 +589,7 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(0, -2, 1f))
         urgentBar.addView(icon(IconDrawable.Kind.CLOSE, c.accent, "Remove the urgent mark").apply {
             setOnClickListener { urgentOn = false; updateComposer() }
-        }, LinearLayout.LayoutParams(dp(36), dp(36)))
+        }, LinearLayout.LayoutParams(dp(48), dp(48)))
         compose.addView(urgentBar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
         // The message being answered, shown until the answer is sent or the reply is cancelled.
         quoteBar = row().apply { background = bg(c.chip, 16); setPadding(dp(12), dp(6), dp(2), dp(6)); visibility = View.GONE }
@@ -602,14 +602,14 @@ class MainActivity : Activity() {
         quoteClose = icon(IconDrawable.Kind.CLOSE, c.muted, "Cancel the reply").apply {
             setOnClickListener { if (editing != null) endEdit() else { quoting = null; updateComposer() } }
         }
-        quoteBar.addView(quoteClose, LinearLayout.LayoutParams(dp(36), dp(36)))
+        quoteBar.addView(quoteClose, LinearLayout.LayoutParams(dp(48), dp(48)))
         compose.addView(quoteBar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
 
         val line = row().apply { gravity = Gravity.BOTTOM }
         line.addView(icon(IconDrawable.Kind.PLUS, c.accent, "Attach a file or mark urgent").apply {
             background = oval(c.accentSoft)
             setOnClickListener { showAddMenu(it) }
-        }, LinearLayout.LayoutParams(dp(40), dp(40)).apply { bottomMargin = dp(1) })
+        }, LinearLayout.LayoutParams(dp(48), dp(48)).apply { bottomMargin = dp(1) })
         input = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                 InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
@@ -619,7 +619,7 @@ class MainActivity : Activity() {
             textCursorDrawable?.setTint(c.accent)
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
             setPadding(dp(10), dp(9), dp(8), dp(9))
-            minHeight = dp(42); maxLines = 6
+            minHeight = dp(48); maxLines = 6
             filters = arrayOf(InputFilter.LengthFilter(2000))
             imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
             addTextChangedListener(object : TextWatcher {
@@ -653,7 +653,7 @@ class MainActivity : Activity() {
             background = oval(c.chip)
             setOnClickListener { send() }
         }
-        line.addView(sendButton, LinearLayout.LayoutParams(dp(40), dp(40)).apply { bottomMargin = dp(1) })
+        line.addView(sendButton, LinearLayout.LayoutParams(dp(48), dp(48)).apply { bottomMargin = dp(1) })
         compose.addView(line, LinearLayout.LayoutParams(-1, -2))
         return compose
     }

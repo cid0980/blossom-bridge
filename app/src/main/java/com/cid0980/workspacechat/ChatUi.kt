@@ -456,11 +456,14 @@ object ChatUi {
     }
 
     /** A safe next step for the local offline card; a retry never restarts a pending tunnel. */
-    fun offlineHelp(state: String): String = when {
-        state == "Stopped" -> "Start the bridge to send saved messages."
-        state.startsWith("Server failed") -> "Check Settings → Bridge status before trying again."
-        state.startsWith("The address") -> "The address stopped answering. Check your internet and let the bridge retry. Share a new connection if the address changes."
-        else -> "Messages stay on this phone. Check your internet and Settings → Address check. If this happens with the screen off, check Keep running → Battery use."
+    fun offlineHelp(state: String): String {
+        val first = when {
+            state == "Stopped" -> "Start the bridge."
+            state.startsWith("Server failed") -> "Check Settings → Connection → Bridge status."
+            state.startsWith("The address") -> "Check internet and let the bridge retry."
+            else -> "Check Wi-Fi or mobile data."
+        }
+        return "1. $first\n2. Settings → Connection → Address check: share a new connection privately only if the address changed.\n3. Drops with screen off? Check Settings → Keep running → Battery use."
     }
 
     /** Whether an agent can reach the phone right now, and on which address. */

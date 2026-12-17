@@ -76,6 +76,17 @@ internal class ActivityLog(private val file: File) {
             return if (paths.size <= 2) shown else "$shown and ${paths.size - 2} more"
         }
 
+        /** Old entries have no stored type; recognize the stable titles, keeping unknowns visible under Other. */
+        fun typeOf(entry: Entry): String = when {
+            entry.deleteRequest > 0 || entry.title.startsWith("Asked to delete") || entry.title.startsWith("Tried to ask for a delete") -> "Deletes"
+            entry.title == "Five wrong tokens in a minute" -> "Security"
+            entry.title.startsWith("Listed ") || entry.title.startsWith("Tried to list ") -> "Folders"
+            entry.title.startsWith("Opened ") || entry.title.startsWith("Tried to open ") ||
+                entry.title.startsWith("Added ") || entry.title.startsWith("Tried to add ") ||
+                entry.title.startsWith("Downloaded ") || entry.title.startsWith("Tried to download ") -> "Files"
+            else -> "Other"
+        }
+
         /** How a delete request was answered, as the page says it. */
         fun deleteWords(state: String?): String = when (state) {
             "waiting" -> "Waiting for your answer"

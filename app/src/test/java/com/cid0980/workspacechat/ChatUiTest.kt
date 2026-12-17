@@ -48,6 +48,13 @@ class ChatUiTest {
 
     @Test
     fun offlineHelpOffersSafeNextSteps() {
+        for (state in listOf("Stopped", "Server failed: private", "The address stopped answering", "Disconnected")) {
+            val steps = ChatUi.offlineHelp(state).lines()
+            assertEquals(3, steps.size)
+            assertTrue(steps[1].contains("Address check"))
+            assertTrue(steps[2].contains("Battery use"))
+            assertFalse(steps.first().contains("private"))
+        }
         assertTrue(ChatUi.offlineHelp("Stopped").contains("Start the bridge"))
         assertTrue(ChatUi.offlineHelp("Server failed").contains("Bridge status"))
         assertTrue(ChatUi.offlineHelp("The address stopped answering").contains("let the bridge retry"))

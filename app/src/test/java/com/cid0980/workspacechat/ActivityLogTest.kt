@@ -12,6 +12,20 @@ import java.io.File
 class ActivityLogTest {
     private fun file() = File.createTempFile("activity", ".json").also { it.delete(); it.deleteOnExit() }
 
+    @Test fun classifiesOldEntriesAndRefusalsWithoutLosingUnknowns() {
+        fun type(title: String, request: Long = 0L) = ActivityLog.typeOf(ActivityLog.Entry(1, title, "", request))
+        assertEquals("Files", type("Opened a file"))
+        assertEquals("Files", type("Tried to add a file"))
+        assertEquals("Files", type("Downloaded an attachment"))
+        assertEquals("Files", type("Tried to download an attachment"))
+        assertEquals("Folders", type("Listed your shared folder"))
+        assertEquals("Folders", type("Tried to list a folder"))
+        assertEquals("Deletes", type("Asked to delete 2 files", 5))
+        assertEquals("Deletes", type("Tried to ask for a delete"))
+        assertEquals("Security", type("Five wrong tokens in a minute"))
+        assertEquals("Other", type("Future event"))
+    }
+
     @Test
     fun entriesAreKeptNewestFirstAndSurviveARestartOfTheApp() {
         val file = file()

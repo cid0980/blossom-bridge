@@ -769,7 +769,18 @@ class SettingsActivity : Activity() {
             setPadding(dp(16), dp(8), dp(16), dp(8)); minimumHeight = dp(52)
         }
         group!!.addView(search, LinearLayout.LayoutParams(-1, -2))
-        caption("Search only filters this list on your phone. Clearing the list always clears all entries, not files.")
+        caption("Search and type only filter this list on your phone. Clearing the list always clears all entries, not files.")
+        section("Activity type")
+        val types = listOf("All types", "Files", "Folders", "Deletes", "Security", "Other")
+        var selectedType = 0
+        lateinit var typeLine: Line
+        lateinit var updateFilter: () -> Unit
+        typeLine = line("Type", types[selectedType], null) {
+            selectedType = (selectedType + 1) % types.size
+            typeLine.detail.text = types[selectedType]
+            updateFilter()
+        }
+        caption("Tap Type to cycle through categories. Unknown older entries are in Other.")
         section("Newest first")
         val entryGroup = group!!
         val result = text("", 13f, muted).apply { setPadding(dp(16), dp(8), dp(16), dp(8)) }
@@ -777,7 +788,7 @@ class SettingsActivity : Activity() {
         val now = System.currentTimeMillis()
         val storage = PhoneStorage(this)
         // Keep the row and separator together so filtering does not leave empty lines.
-        val shown = ArrayList<Pair<View, String>>()
+        val shown = ArrayList<Triple<View, String, String>>()
         for (entry in entries) {
             val answer = if (entry.deleteRequest <= 0L) "" else
                 ActivityLog.deleteWords(runCatching { storage.deleteRequest(entry.deleteRequest).getString("state") }.getOrNull())
@@ -790,22 +801,24 @@ class SettingsActivity : Activity() {
             entryGroup.removeView(row.box)
             holder.addView(row.box)
             entryGroup.addView(holder)
-            shown += holder to "${entry.title} $detail"
+            shown += Triple(holder, "${entry.title} $detail", ActivityLog.typeOf(entry))
         }
         fun filterActivity(query: String) {
             val needle = query.trim()
             var count = 0
-            shown.forEach { (view, words) ->
-                val matches = needle.isEmpty() || words.contains(needle, ignoreCase = true)
+            shown.forEach { (view, words, type) ->
+                val matches = (selectedType == 0 || types[selectedType] == type) &&
+                    (needle.isEmpty() || words.contains(needle, ignoreCase = true))
                 view.visibility = if (matches) View.VISIBLE else View.GONE
                 if (matches) count++
             }
             result.text = when {
                 count == 0 -> "No matching activity"
-                needle.isEmpty() -> "${entries.size} ${if (entries.size == 1) "entry" else "entries"}"
+                needle.isEmpty() && selectedType == 0 -> "${entries.size} ${if (entries.size == 1) "entry" else "entries"}"
                 else -> "$count of ${entries.size} entries"
             }
         }
+        updateFilter = { filterActivity(search.text.toString()) }
         search.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = filterActivity(s?.toString().orEmpty())

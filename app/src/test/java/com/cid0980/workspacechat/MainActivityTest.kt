@@ -310,6 +310,18 @@ class MainActivityTest {
     }
 
     @Test
+    fun primaryComposerControlsHaveFortyEightDpTargets() {
+        val root = open()
+        val target = (root.resources.displayMetrics.density * 48 + .5f).toInt()
+        for (description in listOf("Menu", "Attach a file or mark urgent", "Send message")) {
+            val control = find(root) { it.contentDescription == description }!!
+            assertTrue(description, control.layoutParams.width >= target)
+            assertTrue(description, control.layoutParams.height >= target)
+        }
+        assertTrue((find(root) { it is EditText } as EditText).minHeight >= target)
+    }
+
+    @Test
     fun firstNewReplyUsesASeparateExplicitPhoneCursor() {
         val app = RuntimeEnvironment.getApplication()
         val first = inbox.add("agent", "Already caught up").getLong("id")
