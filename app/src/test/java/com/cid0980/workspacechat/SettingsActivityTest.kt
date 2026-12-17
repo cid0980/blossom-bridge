@@ -320,6 +320,54 @@ class SettingsActivityTest {
     }
 
     @Test
+    fun openArenaCopiesTheChosenChatPromptWithoutPuttingSecretsInTheIntent() {
+        prefs.edit().putString("token2", "second-token").putString("token3", "third-token").commit()
+        val root = open(SettingsActivity.CONNECTION)
+        for ((chat, token) in listOf("test-token", "second-token", "third-token").withIndex()) {
+            rowOf(root, "Open Arena for Chat ${chat + 1}").performClick()
+            assertEquals(ChatUi.newChatPrompt("https://calm-rose-petal-example.trycloudflare.com", token, chat = chat), clip())
+            val primary = (app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip!!
+            assertTrue(primary.description.extras.getBoolean("android.content.extra.IS_SENSITIVE"))
+            val launched = shadowOf(app).nextStartedActivity!!
+            assertEquals(Intent.ACTION_VIEW, launched.action)
+            assertEquals("https://arena.ai/agent", launched.dataString)
+            assertNull(launched.extras)
+        }
+        assertTrue(ChatService.severalChatsInUse(app))
+        assertNotNull(text(root, "Copy Chat 1 connection"))
+        assertNotNull(text(root, "Copy Chat 2 connection"))
+        assertNotNull(text(root, "Copy Chat 3 connection"))
+    }
+
+    @Test
+    fun updatesPageShowsAnAlreadyRunningDownload() {
+        UpdateDownloadProgress.finish("")
+        try {
+            assertTrue(UpdateDownloadProgress.begin())
+            UpdateDownloadProgress.report(25, 100)
+            val root = open(SettingsActivity.UPDATES)
+            assertNotNull(text(root, "Downloading update: 25%"))
+            UpdateDownloadProgress.report(50, 100)
+            pass()
+            assertNotNull(text(root, "Downloading update: 50%"))
+        } finally {
+            UpdateDownloadProgress.finish("")
+        }
+    }
+
+    @Test
+    fun openArenaDoesNotLaunchOrOverwriteClipboardWithoutAConnection() {
+        val root = open(SettingsActivity.CONNECTION)
+        rowOf(root, "Copy Chat 1 connection").performClick()
+        val previous = clip()
+        ChatService.url = null
+        rowOf(root, "Open Arena for Chat 1").performClick()
+        assertEquals(previous, clip())
+        assertNull(shadowOf(app).nextStartedActivity)
+        assertNotNull(text(root, "Wait for a connection before opening Arena"))
+    }
+
+    @Test
     fun aQuestionIsAskedUnderItsRowAndWearsTheAppsColours() {
         prefs.edit().putBoolean("dark", true).commit()
         val root = open(SettingsActivity.CONNECTION)

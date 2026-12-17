@@ -61,6 +61,8 @@ class SettingsActivity : Activity() {
     private var question: View? = null
     private var questionRow: Line? = null
     private var checking = false
+    private var updateDetail: TextView? = null
+    private var updateLastState: UpdateDownloadProgress.State? = null
     private var secondRow: Line? = null
     private var guardDetail: TextView? = null
     private var shownLocked = false
@@ -261,7 +263,15 @@ class SettingsActivity : Activity() {
 
     private val statusTick = object : Runnable {
         // A refresh can redraw the page, which starts this again: never leave two of them running.
-        override fun run() { refreshStatus(); handler.removeCallbacks(this); handler.postDelayed(this, 1000) }
+        override fun run() {
+            refreshStatus()
+            if (page == UPDATES) {
+                val latest = UpdateDownloadProgress.current()
+                if (latest != updateLastState && latest.text.isNotEmpty()) updateDetail?.text = latest.text
+                updateLastState = latest
+            }
+            handler.removeCallbacks(this); handler.postDelayed(this, 1000)
+        }
     }
     override fun onResume() {
         super.onResume()
@@ -567,6 +577,29 @@ class SettingsActivity : Activity() {
             copyLine("Copy $name connection", "The address and the token of $name", "Blossom Bridge connection", "The bridge is not connected yet") {
                 Connection.of(this, chat)?.also { handedOut(chat) }
             }
+            lateinit var arena: Line
+            arena = open("Open Arena for $name", "Copies the prompt, then opens Arena. Paste it there.") {
+                val prompt = Connection.prompt(this, chat)
+                if (prompt == null) {
+                    say(arena, "Wait for a connection before opening Arena")
+                } else {
+                    try {
+                        Connection.put(this, "Blossom Bridge new Arena prompt", prompt)
+                    } catch (_: Exception) {
+                        say(arena, "Could not copy the prompt. Try Copy $name prompt.")
+                        return@open
+                    }
+                    handedOut(chat)
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://arena.ai/agent")))
+                        say(arena, "Copied. Paste in Arena, then clear the clipboard.")
+                    } catch (_: ActivityNotFoundException) {
+                        say(arena, "Copied, but no browser was found. Open Arena and paste.")
+                    } catch (_: SecurityException) {
+                        say(arena, "Copied, but Arena could not be opened. Open it yourself and paste.")
+                    }
+                }
+            }
         }
         caption("Each chat has its own token, so an Arena chat only sees the conversation you gave it, and Together, which all of them share. Give each Arena chat its own prompt, and share these details only with an agent you trust.")
 
@@ -736,7 +769,10 @@ class SettingsActivity : Activity() {
         line("Installed version", "${version.versionName} (${version.longVersionCode})", null, null)
         lateinit var check: Line
         check = open("Check for update", "Android asks before anything is installed") { checkUpdate(check) }
-        caption("Downloads the signed release from GitHub. You confirm the installation on this phone.")
+        updateDetail = check.detail
+        updateLastState = UpdateDownloadProgress.current()
+        updateLastState?.takeIf { it.text.isNotEmpty() }?.let { check.detail.text = it.text }
+        caption("Downloads the signed release from GitHub. Progress appears here and in a notification when allowed. Android may stop the download if it closes the app. You confirm the installation on this phone.")
 
         section()
         toggle("Tell me when an update is ready", UpdateNotice.KEY, false, {
@@ -891,13 +927,32 @@ class SettingsActivity : Activity() {
             show()
         } catch(e:Exception) {notice("Cannot use folder: ${e.message}")}
     }
+    /** Informational only: this does not turn the download into an Android background service. */
+    private fun updateDownloadNotification(message: String, percent: Int?, finished: Boolean = false) {
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        manager.createNotificationChannel(NotificationChannel("update_download", "Update downloads", NotificationManager.IMPORTANCE_LOW))
+        val intent = Intent(this, SettingsActivity::class.java).putExtra(EXTRA_PAGE, UPDATES)
+        val tap = PendingIntent.getActivity(this, 47, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val builder = Notification.Builder(this, "update_download")
+            .setSmallIcon(R.drawable.ic_notification).setContentTitle("Blossom Bridge update")
+            .setContentText(message).setContentIntent(tap).setOnlyAlertOnce(true)
+            .setOngoing(!finished).setAutoCancel(finished)
+        if (!finished) builder.setProgress(100, percent ?: 0, percent == null).setTimeoutAfter(120_000L)
+        try { manager.notify(7, builder.build()) } catch (_: SecurityException) { /* Permission denied. */ }
+    }
+
     /** Downloads the release, checks that it is this app signed with the same key, and says in the row what it found. */
     private fun checkUpdate(row: Line) {
-        if (checking) return
+        if (checking || !UpdateDownloadProgress.begin()) return
         checking = true
         closeQuestion()
         say(row, "Checking the latest release…", 0)
-        fun tell(message: String) = runOnUiThread { checking = false; if (!isFinishing && !isDestroyed) say(row, message, 0) }
+        updateDownloadNotification("Checking the latest release…", null)
+        fun tell(message: String) {
+            UpdateDownloadProgress.finish(message)
+            updateDownloadNotification("Open Updates for the result", null, finished = true)
+            runOnUiThread { checking = false; if (!isFinishing && !isDestroyed) say(row, message, 0) }
+        }
         Thread {
             try {
                 val url=URL("https://github.com/cid0980/workspace-live-chat/releases/latest/download/Blossom-Bridge-arm64.apk")
@@ -907,11 +962,25 @@ class SettingsActivity : Activity() {
                 require(connection.responseCode==200) {"Download failed: HTTP ${connection.responseCode}"}
                 val file=File(cacheDir,"updates/Blossom-Bridge-arm64.apk")
                 file.parentFile?.mkdirs()
+                val total = connection.contentLengthLong
+                require(total <= 80_000_000L) { "APK too large" }
+                var lastReport = 0L
                 connection.inputStream.use { input -> file.outputStream().use { output ->
                     val buf=ByteArray(32768);var size=0L
-                    while(true) {val n=input.read(buf);if(n<0)break;size+=n;require(size<=80_000_000) {"APK too large"};output.write(buf,0,n)}
+                    while(true) {
+                        val n=input.read(buf);if(n<0)break
+                        size+=n;require(size<=80_000_000) {"APK too large"};output.write(buf,0,n)
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (lastReport == 0L || now - lastReport >= 1000L) {
+                            lastReport = now
+                            UpdateDownloadProgress.report(size, total)
+                            updateDownloadNotification(UpdateDownloadProgress.current().text, UpdateDownloadProgress.percent(size, total))
+                        }
+                    }
                 }}
                 connection.disconnect()
+                UpdateDownloadProgress.verifying()
+                updateDownloadNotification(UpdateDownloadProgress.current().text, null)
                 val flags=PackageManager.GET_SIGNING_CERTIFICATES
                 val current=packageManager.getPackageInfo(packageName,flags)
                 val archive=packageManager.getPackageArchiveInfo(file.absolutePath,flags)
@@ -924,6 +993,8 @@ class SettingsActivity : Activity() {
                     tell("You have the latest version (${current.versionName})");return@Thread
                 }
                 val found=archive.versionName ?: "a new version"
+                UpdateDownloadProgress.finish("Version $found verified. Tap Check for update to review installation.")
+                updateDownloadNotification("Version $found verified. Open Updates to install.", null, finished = true)
                 runOnUiThread {
                     checking = false
                     if (!isFinishing && !isDestroyed) { say(row, "Version $found is ready to install", 0); offerInstall(row, file, found) }
