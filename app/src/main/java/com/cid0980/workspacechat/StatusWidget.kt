@@ -35,7 +35,7 @@ class StatusWidget : AppWidgetProvider() {
                 ChatService.url != null || ChatService.secondUrl != null,
                 ChatUi.presence(now, ChatService.lastAgentSeenMs, ChatService.agentState),
                 ChatService.agentTasks, ChatService.agentMessage,
-                ChatService.sharedInbox(context).pending(), ChatService.unseenReplyCount,
+                ChatService.sharedInbox(context, ChatService.agentChat).pending(), ChatService.unseenReplyCount,
                 ChatUi.addressState(ChatService.url, ChatService.addressPending, ChatService.secondUrl),
             )
         }

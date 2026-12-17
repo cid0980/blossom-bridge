@@ -13,9 +13,9 @@ import java.security.cert.X509Certificate
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** A line of the reply notification: a reply that arrived while its chat was off screen, or an answer typed into it. */
-internal class ReplyLine(val text: String, val timeMs: Long, val mine: Boolean)
+internal class ReplyLine(val text: String, val timeMs: Long, val mine: Boolean, val agent: Int = 0)
 
-/** One of the two chats: its messages and what its agent last said about itself. */
+/** One of the chats, or Together: its messages and, for a chat, what its agent last said about itself. */
 internal class Side {
     @Volatile var inbox: Inbox? = null
     @Volatile var agentState = "idle"
@@ -33,30 +33,36 @@ class ChatService : Service() {
     companion object {
         @Volatile var url: String? = null
         @Volatile var state = "Stopped"
-        /** Chat 1 and Chat 2. Each has its own messages, its own token and its own task card. */
-        internal val sides = arrayOf(Side(), Side())
-        /** The chat that is open in the app. The fields below, the widget and the bridge notification follow it. */
+        /** Chat 1 to 3, each with its own messages, its own token and its own task card, and after them Together. */
+        internal val sides = Array(ChatUi.CHATS + 1) { Side() }
+        /** The chat that is open in the app, or [ChatUi.TOGETHER]. */
         @Volatile var current = 0
+            internal set
+        /**
+         * The chat whose agent the app speaks about: the one that is open, or while Together is open the one
+         * that was open before it. The fields below, the widget and the bridge notification follow it.
+         */
+        @Volatile var agentChat = 0
             internal set
         @Volatile private var chatLoaded = false
         var inbox: Inbox?
             get() = sides[current].inbox
             set(value) { sides[current].inbox = value }
         var agentState: String
-            get() = sides[current].agentState
-            set(value) { sides[current].agentState = value }
+            get() = sides[agentChat].agentState
+            set(value) { sides[agentChat].agentState = value }
         var agentMessage: String
-            get() = sides[current].agentMessage
-            set(value) { sides[current].agentMessage = value }
+            get() = sides[agentChat].agentMessage
+            set(value) { sides[agentChat].agentMessage = value }
         var agentTasks: List<AgentTask>
-            get() = sides[current].agentTasks
-            set(value) { sides[current].agentTasks = value }
+            get() = sides[agentChat].agentTasks
+            set(value) { sides[agentChat].agentTasks = value }
         var agentStepMs: Long
-            get() = sides[current].agentStepMs
-            set(value) { sides[current].agentStepMs = value }
+            get() = sides[agentChat].agentStepMs
+            set(value) { sides[agentChat].agentStepMs = value }
         var lastAgentSeenMs: Long
-            get() = sides[current].lastAgentSeenMs
-            set(value) { sides[current].lastAgentSeenMs = value }
+            get() = sides[agentChat].lastAgentSeenMs
+            set(value) { sides[agentChat].lastAgentSeenMs = value }
         /** Time of the last authenticated request that came in through the Cloudflare address, from either chat. */
         @Volatile var lastMainSeenMs = 0L
         /** The address of the second route while it is open and answering; null otherwise. */
@@ -71,6 +77,7 @@ class ChatService : Service() {
         /** The address on screen is new and has not answered a request yet. */
         @Volatile var addressPending = false
         const val KEY_STAY_AWAKE = "stay_awake"
+        private const val RESTING = "resting"
         const val KEY_NOTIFY_LIVE = "notify_address_live"
         const val PORT = 8765
         private const val AUTO_FALLBACK_AFTER = 2
@@ -85,8 +92,11 @@ class ChatService : Service() {
         const val BRIDGE_NOTIFICATION = 1
         const val ADDRESS_NOTIFICATION = 3
         const val LOCK_NOTIFICATION = 4
-        /** Replies of Chat 2 have a notification of their own, so answering one never lands in the other chat. */
+        /** Replies of each chat have a notification of their own, so answering one never lands in another chat. */
         const val REPLY_NOTIFICATION_2 = 7
+        const val REPLY_NOTIFICATION_3 = 8
+        const val REPLY_NOTIFICATION_TOGETHER = 9
+        private const val KEY_AGENT_CHAT = "agent_chat"
         const val EXTRA_CHAT = "chat"
         private const val KEY_CHAT = "current_chat"
         const val KEY_CHAT2_USED = "chat2_used"
@@ -148,7 +158,7 @@ class ChatService : Service() {
             }
         }
 
-        /** Replies that arrived since their chat was last on screen, in both chats. The home screen widget shows this number. */
+        /** Replies that arrived since their chat was last on screen, in all chats. The home screen widget shows this number. */
         val unseenReplyCount: Int get() = sides.sumOf { it.unseenCount }
         @Volatile var chatVisible = false
 
@@ -158,23 +168,26 @@ class ChatService : Service() {
         fun loadChat(context: Context) {
             if (chatLoaded) return
             chatLoaded = true
-            current = settings(context).getInt(KEY_CHAT, 0).coerceIn(0, 1)
+            val prefs = settings(context)
+            current = prefs.getInt(KEY_CHAT, 0).coerceIn(0, ChatUi.TOGETHER)
+            agentChat = if (current < ChatUi.CHATS) current else prefs.getInt(KEY_AGENT_CHAT, 0).coerceIn(0, ChatUi.CHATS - 1)
         }
 
         /** Puts another chat on screen. The widget and the bridge notification follow it. */
         fun showChat(context: Context, chat: Int) {
             chatLoaded = true
-            current = chat.coerceIn(0, 1)
+            current = chat.coerceIn(0, ChatUi.TOGETHER)
+            if (current < ChatUi.CHATS) agentChat = current
             val prefs = settings(context)
-            val edit = prefs.edit().putInt(KEY_CHAT, current)
-            if (current == 1 && !prefs.getBoolean(KEY_CHAT2_USED, false)) edit.putBoolean(KEY_CHAT2_USED, true)
+            val edit = prefs.edit().putInt(KEY_CHAT, current).putInt(KEY_AGENT_CHAT, agentChat)
+            if (current != 0 && !prefs.getBoolean(KEY_CHAT2_USED, false)) edit.putBoolean(KEY_CHAT2_USED, true)
             edit.apply()
             refreshSurfaces(context)
             refreshBridgeNotification(context)
         }
 
-        /** Chat 2 is in use once it was opened or its connection was copied in Settings; from then on the app says which chat it means. */
-        fun useChat2(context: Context) {
+        /** More than Chat 1 is in use once another chat was opened or its connection was copied in Settings; from then on the app says which chat it means. */
+        fun useSeveralChats(context: Context) {
             val prefs = settings(context)
             if (prefs.getBoolean(KEY_CHAT2_USED, false)) return
             prefs.edit().putBoolean(KEY_CHAT2_USED, true).apply()
@@ -182,8 +195,8 @@ class ChatService : Service() {
             refreshBridgeNotification(context)
         }
 
-        /** True once Chat 2 is in use. Until then only the switch in the chat and the Connection page mention a second chat. */
-        fun bothChatsInUse(context: Context): Boolean = settings(context).getBoolean(KEY_CHAT2_USED, false)
+        /** True once more than Chat 1 is in use. Until then only the switch in the chat and the Connection page mention the other chats. */
+        fun severalChatsInUse(context: Context): Boolean = settings(context).getBoolean(KEY_CHAT2_USED, false)
 
         /** One inbox per chat for the whole process: the service, the chat screen and the notification reply all write to it. */
         fun sharedInbox(context: Context, chat: Int = current): Inbox {
@@ -194,7 +207,7 @@ class ChatService : Service() {
         }
 
         /** The token of a chat, or null before the bridge first ran. */
-        fun token(context: Context, chat: Int = current): String? = settings(context).getString(ChatUi.chatKey("token", chat), null)
+        fun token(context: Context, chat: Int = agentChat): String? = settings(context).getString(ChatUi.chatKey("token", chat), null)
 
         private fun newToken(): String {
             val random = ByteArray(32).also { SecureRandom().nextBytes(it) }
@@ -208,7 +221,7 @@ class ChatService : Service() {
          * Gives a chat a new token. Only a fingerprint of the old one is kept, so that an agent still using
          * it is told "unauthorized" without being counted as someone guessing.
          */
-        fun rotateToken(context: Context, chat: Int = current): String {
+        fun rotateToken(context: Context, chat: Int = agentChat): String {
             val prefs = settings(context)
             val key = ChatUi.chatKey("token", chat)
             val fresh = newToken()
@@ -228,10 +241,10 @@ class ChatService : Service() {
         }
 
         /** The address a chat's agent last reached this phone on. A different current address means Arena needs the new one. */
-        fun agentUrl(context: Context, chat: Int = current): String? = settings(context).getString(ChatUi.chatKey("agent_url", chat), null)
+        fun agentUrl(context: Context, chat: Int = agentChat): String? = settings(context).getString(ChatUi.chatKey("agent_url", chat), null)
 
         /** A request that came through the Cloudflare address shows that this chat's agent knows it. */
-        fun agentReached(context: Context, chat: Int = current) {
+        fun agentReached(context: Context, chat: Int = agentChat) {
             val address = url ?: return
             val prefs = settings(context)
             val key = ChatUi.chatKey("agent_url", chat)
@@ -244,7 +257,12 @@ class ChatService : Service() {
             BridgeTile.refresh()
         }
 
-        private fun replyNotification(chat: Int) = if (chat == 0) REPLY_NOTIFICATION else REPLY_NOTIFICATION_2
+        private fun replyNotification(chat: Int) = when (chat) {
+            0 -> REPLY_NOTIFICATION
+            1 -> REPLY_NOTIFICATION_2
+            2 -> REPLY_NOTIFICATION_3
+            else -> REPLY_NOTIFICATION_TOGETHER
+        }
 
         /** Called when a chat comes on screen: its replies have been seen, so its notification goes away. */
         fun chatOpened(context: Context, chat: Int = current) {
@@ -327,12 +345,13 @@ class ChatService : Service() {
             }
         }
 
-        fun notifyReply(context: Context, text: String, choices: List<String> = emptyList(), chat: Int = current) {
+        /** [agent] says which agent wrote a message in Together. */
+        fun notifyReply(context: Context, text: String, choices: List<String> = emptyList(), chat: Int = current, agent: Int = 0) {
             if (chatVisible && chat == current) return
             val side = sides[chat]
             synchronized(side.unseen) {
                 side.unseenCount++
-                side.unseen += ReplyLine(text, System.currentTimeMillis(), false)
+                side.unseen += ReplyLine(text, System.currentTimeMillis(), false, agent)
                 while (side.unseen.size > MAX_NOTIFIED_REPLIES) side.unseen.removeAt(0)
             }
             showReplies(context, choices, quiet = false, chat = chat)
@@ -355,7 +374,7 @@ class ChatService : Service() {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.createNotificationChannel(NotificationChannel("replies", "New chat replies", NotificationManager.IMPORTANCE_DEFAULT))
             // Each chat has its own request codes, so a tap or an answer goes to the chat the notification is about.
-            val code = if (chat == 0) 0 else 20
+            val code = chat * 20
             val open = PendingIntent.getActivity(context, 2 + code, Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra(EXTRA_CHAT, chat)
@@ -365,7 +384,8 @@ class ChatService : Service() {
                 context, request + code, Intent(context, NotificationReplyReceiver::class.java).setAction(action).putExtra(EXTRA_CHAT, chat),
                 flags or PendingIntent.FLAG_UPDATE_CURRENT,
             )
-            val both = bothChatsInUse(context)
+            val shared = chat == ChatUi.TOGETHER
+            val both = shared || severalChatsInUse(context)
             val name = ChatUi.agentName(chat, both)
             val field = RemoteInput.Builder(KEY_REPLY_TEXT).setLabel(if (both) "Reply in ${ChatUi.chatName(chat)}" else "Reply to your agent")
                 .setChoices(choices.takeIf { it.isNotEmpty() }?.toTypedArray<CharSequence>()).build()
@@ -389,13 +409,18 @@ class ChatService : Service() {
             val notification = if (!previews || lines.isEmpty()) {
                 generic.addAction(reply.build()).addAction(markRead.build()).build()
             } else {
-                val agent = Person.Builder().setName(name)
-                    .setIcon(android.graphics.drawable.Icon.createWithResource(context, R.drawable.workspace_avatar)).build()
+                // In Together every line carries the name of the agent that wrote it.
+                val people = HashMap<Int, Person>()
+                fun agent(number: Int) = people.getOrPut(number) {
+                    Person.Builder().setName(if (shared) ChatUi.agentName(chat, true, number).substringBefore(" · ") else name)
+                        .setIcon(android.graphics.drawable.Icon.createWithResource(context, R.drawable.workspace_avatar)).build()
+                }
                 val you = Person.Builder().setName("You").build()
                 val style = Notification.MessagingStyle(you)
-                lines.forEach { line -> style.addMessage(ChatUi.notificationPreview(line.text), line.timeMs, if (line.mine) you else agent) }
+                if (shared) style.setConversationTitle(ChatUi.chatName(chat)).setGroupConversation(true)
+                lines.forEach { line -> style.addMessage(ChatUi.notificationPreview(line.text), line.timeMs, if (line.mine) you else agent(line.agent)) }
                 val newest = lines.lastOrNull { !it.mine } ?: lines.last()
-                base().setContentTitle(name)
+                base().setContentTitle(if (shared && !newest.mine) ChatUi.agentName(chat, true, newest.agent) else name)
                     .setContentText(ChatUi.notificationPreview(newest.text))
                     .setStyle(style)
                     .setNumber(lines.count { !it.mine })
@@ -427,6 +452,9 @@ class ChatService : Service() {
     private val checkLock = Object()
     private var checkSoon = false
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
+    /** The phone rests and Android has cut the bridge's internet; said once in the diagnostics each time. */
+    private var restingNoted = false
     private val history by lazy { AddressHistory(getSharedPreferences("settings", MODE_PRIVATE)) }
     @Volatile private var secondWorker: Thread? = null
     private val networkRestartHandler = Handler(Looper.getMainLooper())
@@ -434,14 +462,15 @@ class ChatService : Service() {
         val current = watch
         if (!active) {
             // Stopped in the meantime.
-        } else if (current == null || !current.confirmed) {
-            // No address is in use yet, so nothing is lost by starting over on the new network.
+        } else if (current == null) {
+            // The tunnel has no address yet, so nothing is lost by starting over on the new network.
             state = "Network changed; restarting Cloudflare tunnel"
-            history.ended(System.currentTimeMillis(), "the network changed")
             tunnel?.destroyForcibly()
         } else {
-            // A tunnel reconnects by itself and keeps its address. It is only replaced when it stays unreachable.
-            recordTunnelDiagnostic("Network changed; checking whether the address still answers")
+            // A switch between Wi-Fi and mobile data does not end the tunnel: it reconnects by itself and keeps
+            // its address, also one that is new and may already be pasted in Arena. It is only replaced when it
+            // stays unreachable for minutes.
+            recordTunnelDiagnostic("Network changed; the tunnel is kept and has ${AddressWatch.SETTLE_AFTER_CHANGE_MS / 60_000L} minutes to come back with the same address")
             current.networkChanged(System.currentTimeMillis())
             val manager = getSystemService(ConnectivityManager::class.java)
             tunnelNetwork = manager?.activeNetwork
@@ -479,8 +508,7 @@ class ChatService : Service() {
     override fun onCreate() {
         super.onCreate()
         loadChat(this)
-        sharedInbox(this, 0)
-        sharedInbox(this, 1)
+        (0..ChatUi.TOGETHER).forEach { sharedInbox(this, it) }
         try {
             val manager = getSystemService(ConnectivityManager::class.java)
                 ?: throw IllegalStateException("Connectivity service unavailable")
@@ -523,6 +551,21 @@ class ChatService : Service() {
             runCatching { wakeLock?.release() }
             wakeLock = null
         }
+        // Wi-Fi is kept out of its power saving as well. Android 14 and later honour this only while the screen is on.
+        val wifiHeld = wifiLock?.isHeld == true
+        if (wanted && !wifiHeld) {
+            runCatching {
+                val wifi = applicationContext.getSystemService(android.net.wifi.WifiManager::class.java) ?: return
+                @Suppress("DEPRECATION")
+                wifiLock = wifi.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "BlossomBridge::Wifi").apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }
+        } else if (!wanted && wifiHeld) {
+            runCatching { wifiLock?.release() }
+            wifiLock = null
+        }
     }
 
     /**
@@ -551,8 +594,14 @@ class ChatService : Service() {
                 heard > current.startedMs && before - heard < AddressWatch.AGENT_PROOF_MS ->
                     AddressCheck.Result(AddressCheck.Outcome.ANSWERED)
                 !networkWorks() -> AddressCheck.Result(AddressCheck.Outcome.NO_NETWORK)
+                // Android has cut the app's internet while the phone rests. The tunnel is not at fault and comes
+                // back with the phone; a new one would only cost the address the agent has.
+                Battery.resting(this) -> AddressCheck.Result(AddressCheck.Outcome.NO_NETWORK, detail = RESTING)
                 else -> AddressCheck.probe(current.address)
             }
+            val resting = result.detail == RESTING
+            if (resting && !restingNoted) recordTunnelDiagnostic("The phone rests and battery use is restricted: Android has cut the bridge's internet. The tunnel is kept")
+            restingNoted = resting
             // The tunnel may have been replaced while the request was under way.
             if (!active || watch !== current) continue
             val now = System.currentTimeMillis()
@@ -587,7 +636,11 @@ class ChatService : Service() {
                 }
                 AddressWatch.Action.NONE -> if (!current.confirmed) state = current.waitingState(now)
             }
-            addressCheck = if (settled.outcome == AddressCheck.Outcome.NO_NETWORK) "No working network on the phone" else current.words(now)
+            addressCheck = when {
+                settled.outcome != AddressCheck.Outcome.NO_NETWORK -> current.words(now)
+                settled.detail == RESTING -> "Android paused the bridge while the phone rests"
+                else -> "No working network on the phone"
+            }
         }
     }
 
@@ -615,9 +668,9 @@ class ChatService : Service() {
         }
         val prefs = getSharedPreferences("settings", MODE_PRIVATE)
         if (intent?.action == "rotate_token") {
-            // Settings has stored a new token for one of the chats; both are read again.
+            // Settings has stored a new token for one of the chats; all are read again.
             if (active && token(this, 0) != null) {
-                (0..1).forEach { chat -> token(this, chat)?.let { server?.updateToken(it, chat) } }
+                (0 until ChatUi.CHATS).forEach { chat -> token(this, chat)?.let { server?.updateToken(it, chat) } }
                 state = "Access token rotated; tunnel state unchanged"
                 return START_STICKY
             }
@@ -626,7 +679,7 @@ class ChatService : Service() {
         active = true
         tunnelDiagnostics = "Starting Cloudflare Quick Tunnel"
         // Each chat has its own token, so an Arena chat only reaches the conversation it was given.
-        val tokens = (0..1).map { chat ->
+        val tokens = (0 until ChatUi.CHATS).map { chat ->
             token(this, chat) ?: newToken().also { prefs.edit().putString(ChatUi.chatKey("token", chat), it).commit() }
         }
         // Remembered so that the bridge comes back after the phone restarts or the app is updated.
@@ -644,6 +697,7 @@ class ChatService : Service() {
             server = ChatServer(
                 sharedInbox(this, 0), tokens[0], FileStore(this),
                 second = sharedInbox(this, 1), secondToken = tokens[1], guard = guard,
+                third = sharedInbox(this, 2), thirdToken = tokens[2], together = sharedInbox(this, ChatUi.TOGETHER),
             ).also { it.start(30000, false) }
             state = "HTTP ready; starting tunnel"
             worker = Thread { tunnelLoop() }.also { it.start() }

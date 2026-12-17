@@ -88,7 +88,8 @@ class AttachmentStore(private val context: Context) {
         val bytes = File(directory, "$id.bin")
         require(info.exists() && bytes.exists()) { "Attachment not found" }
         val meta = JSONObject(info.readText())
-        require(chat == null || meta.optInt("chat", 0) == chat) { "Attachment not found" }
+        // What was sent in Together belongs to every agent.
+        require(chat == null || meta.optInt("chat", 0).let { it == chat || it == ChatUi.TOGETHER }) { "Attachment not found" }
         meta.remove("chat")
         return meta.put("data_base64", Base64.encodeToString(bytes.readBytes(), Base64.NO_WRAP))
     }

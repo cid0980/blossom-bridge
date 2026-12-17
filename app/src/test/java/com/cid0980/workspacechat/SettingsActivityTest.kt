@@ -156,7 +156,7 @@ class SettingsActivityTest {
 
         rowOf(root, "Copy connection details").performClick()
         val clip = (app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip!!
-        assertEquals("URL: https://calm-rose-petal-example.trycloudflare.com\nToken: test-token", clip.getItemAt(0).text.toString())
+        assertEquals(ChatUi.GUIDE_NOTE + "\nURL: https://calm-rose-petal-example.trycloudflare.com\nToken: test-token", clip.getItemAt(0).text.toString())
     }
 
     @Test
@@ -202,7 +202,9 @@ class SettingsActivityTest {
         val order = listOf(
             "Now", "Bridge status", "Address check", "For the agent in Chat 1", "Copy Chat 1 prompt", "Copy Chat 1 connection",
             "For the agent in Chat 2", "Copy Chat 2 prompt", "Copy Chat 2 connection",
-            "Each chat has its own token, so an Arena chat only sees the conversation you gave it. Share these details only with an agent you trust.",
+            "For the agent in Chat 3", "Copy Chat 3 prompt", "Copy Chat 3 connection",
+            "Each chat has its own token, so an Arena chat only sees the conversation you gave it, and Together, which all of them share. " +
+                "Give each Arena chat its own prompt, and share these details only with an agent you trust.",
             "Bridge", "Stop the bridge", "Rotate access token", "A restarted bridge gets a new address. A rotated token keeps the address.",
         )
         assertEquals(shown.toString(), order, shown.filter { it in order })
@@ -275,7 +277,7 @@ class SettingsActivityTest {
         row.performClick()
 
         val clip = (app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip!!
-        assertEquals("URL: https://calm-rose-petal-example.trycloudflare.com\nToken: test-token", clip.getItemAt(0).text.toString())
+        assertEquals(ChatUi.GUIDE_NOTE + "\nURL: https://calm-rose-petal-example.trycloudflare.com\nToken: test-token", clip.getItemAt(0).text.toString())
         // Android is told not to show the token in its clipboard preview.
         assertTrue(clip.description.extras.getBoolean("android.content.extra.IS_SENSITIVE"))
         assertTrue(texts(row).toString(), texts(row).any { it.startsWith("Copied") })
@@ -299,7 +301,7 @@ class SettingsActivityTest {
         rowOf(root, "Copy Chat 1 prompt").performClick()
 
         val copied = clip()
-        assertEquals(ChatUi.newChatPrompt("https://calm-rose-petal-example.trycloudflare.com", "test-token", chat = "Chat 1"), copied)
+        assertEquals(ChatUi.newChatPrompt("https://calm-rose-petal-example.trycloudflare.com", "test-token", chat = 0), copied)
         assertTrue(copied, copied.contains("This is my current phone chat connection for Chat 1 of the app. Use it to check /health"))
         assertTrue(copied, copied.contains("keep waiting on /chat/listen until 50 minutes have passed since my last message"))
         assertTrue(copied, copied.endsWith("URL: https://calm-rose-petal-example.trycloudflare.com\nToken: test-token"))
@@ -624,7 +626,7 @@ class SettingsActivityTest {
         assertNotNull(text(root, "Stand-in live"))
         assertNotNull(text(root, "https://abc123def.lhr.life"))
         rows[0].performClick()
-        assertEquals("URL: https://abc123def.lhr.life\nToken: test-token\n" + ChatUi.STAND_IN_NOTE, clip())
+        assertEquals(ChatUi.GUIDE_NOTE + "\nURL: https://abc123def.lhr.life\nToken: test-token\n" + ChatUi.STAND_IN_NOTE, clip())
         assertTrue(texts(rows[0]).toString(), texts(rows[0])[1].startsWith("Copied"))
 
         // Switching it off needs no question.
@@ -758,24 +760,72 @@ class SettingsActivityTest {
         val address = "https://calm-rose-petal-example.trycloudflare.com"
 
         // Chat 1 is open in the app, and Chat 2 was never opened: its rows are there all the same.
-        assertFalse(ChatService.bothChatsInUse(app))
+        assertFalse(ChatService.severalChatsInUse(app))
         rowOf(root, "Copy Chat 1 connection").performClick()
-        assertEquals("URL: $address\nToken: test-token", clip())
-        assertFalse(ChatService.bothChatsInUse(app))
+        assertEquals(ChatUi.GUIDE_NOTE + "\nURL: $address\nToken: test-token", clip())
+        assertFalse(ChatService.severalChatsInUse(app))
 
         val second = rowOf(root, "Copy Chat 2 connection")
         assertEquals(listOf("Copy Chat 2 connection", "The address and the token of Chat 2"), texts(second))
         second.performClick()
-        assertEquals("URL: $address\nToken: second-token", clip())
+        assertEquals(ChatUi.GUIDE_NOTE + "\nURL: $address\nToken: second-token", clip())
         // A chat that was handed to an agent is in use, so notifications say which chat they are about.
-        assertTrue(ChatService.bothChatsInUse(app))
+        assertTrue(ChatService.severalChatsInUse(app))
         assertEquals(0, ChatService.current)
 
         rowOf(root, "Copy Chat 2 prompt").performClick()
-        assertEquals(ChatUi.newChatPrompt(address, "second-token", chat = "Chat 2"), clip())
+        assertEquals(ChatUi.newChatPrompt(address, "second-token", chat = 1), clip())
         assertTrue(clip(), clip().contains("for Chat 2 of the app"))
         rowOf(root, "Copy Chat 1 prompt").performClick()
         assertTrue(clip(), clip().endsWith("URL: $address\nToken: test-token"))
+
+        // Chat 3 has the same two rows, with its own token and its own place in Together.
+        prefs.edit().putString("token3", "third-token").commit()
+        rowOf(root, "Copy Chat 3 connection").performClick()
+        assertEquals(ChatUi.GUIDE_NOTE + "\nURL: $address\nToken: third-token", clip())
+        val third = rowOf(root, "Copy Chat 3 prompt")
+        third.performClick()
+        assertEquals(ChatUi.newChatPrompt(address, "third-token", chat = 2), clip())
+        assertTrue(clip(), clip().contains("You are Agent 3 there."))
+        assertEquals(listOf("Copy Chat 3 prompt", "Copied · clear the clipboard after pasting"), texts(third))
+    }
+
+    @Test
+    fun repliesWriteThemselvesOutUntilTheSwitchInAppearanceIsTurnedOff() {
+        val root = open(SettingsActivity.APPEARANCE)
+        val row = rowOf(root, "Replies write themselves out")
+        assertEquals("On", row.stateDescription)
+        assertNotNull(text(root, "A new reply appears word after word; a tap shows the rest"))
+
+        row.performClick()
+
+        assertFalse(prefs.getBoolean(ChatUi.KEY_TYPE_OUT, true))
+        assertEquals("Off", row.stateDescription)
+        assertNotNull(text(root, "A new reply appears all at once"))
+    }
+
+    @Test
+    fun keepRunningSaysWhatThisMakeOfPhoneNeedsAndOpensItsPageForTheApp() {
+        // A phone without a battery saver of its own has nothing more to switch.
+        assertNull(text(open(SettingsActivity.RUNNING), "This phone's own battery saver"))
+
+        val maker = android.os.Build.MANUFACTURER
+        org.robolectric.util.ReflectionHelpers.setStaticField(android.os.Build::class.java, "MANUFACTURER", "OPPO")
+        try {
+            val root = open(SettingsActivity.RUNNING)
+            assertNotNull(text(root, "This phone's own battery saver"))
+            assertNotNull(text(root, Battery.makerSteps("oppo")!!))
+            val row = rowOf(root, "Open the phone's page for this app")
+            assertEquals(listOf("Open the phone's page for this app", "Its battery and background switches are there"), texts(row))
+
+            row.performClick()
+
+            val opened = shadowOf(app).nextStartedActivity
+            assertEquals(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, opened.action)
+            assertEquals("package:${app.packageName}", opened.dataString)
+        } finally {
+            org.robolectric.util.ReflectionHelpers.setStaticField(android.os.Build::class.java, "MANUFACTURER", maker)
+        }
     }
 
     @Test
@@ -789,7 +839,7 @@ class SettingsActivityTest {
 
         assertEquals(listOf("Copy Chat 2 prompt", "Wait for a connected tunnel, then copy the prompt"), texts(second))
         assertTrue(clip(), clip().endsWith("Token: test-token"))
-        assertFalse(ChatService.bothChatsInUse(app))
+        assertFalse(ChatService.severalChatsInUse(app))
     }
 
     @Test
@@ -800,7 +850,7 @@ class SettingsActivityTest {
         val copy = rowOf(open(), "Copy connection details")
         assertEquals(listOf("Copy connection details", "The address and the token of Chat 2"), texts(copy))
         copy.performClick()
-        assertEquals("URL: https://calm-rose-petal-example.trycloudflare.com\nToken: second-token", clip())
+        assertEquals(ChatUi.GUIDE_NOTE + "\nURL: https://calm-rose-petal-example.trycloudflare.com\nToken: second-token", clip())
 
         val root = open(SettingsActivity.CONNECTION)
 

@@ -121,25 +121,47 @@ class AddressCheckTest {
     }
 
     @Test
-    fun afterANetworkChangeTheTunnelGetsAMinuteToComeBack() {
+    fun afterASwitchBetweenWifiAndMobileDataTheTunnelGetsFiveMinutesToComeBack() {
         val watch = AddressWatch(address, t0)
         watch.record(t0 + 5_000L, answered())
         val change = t0 + 500_000L
         watch.networkChanged(change)
 
+        // The address goes off the screen while it does not answer, and the tunnel is left alone.
         assertEquals(AddressWatch.Action.NONE, watch.record(change + 3_000L, failed("ConnectException")))
         assertEquals(AddressWatch.Action.HIDE, watch.record(change + 18_000L, failed("ConnectException")))
-        assertEquals(AddressWatch.Action.NONE, watch.record(change + 33_000L, failed()))
-        assertEquals(AddressWatch.Action.NONE, watch.record(change + 48_000L, failed()))
-        assertEquals(AddressWatch.Action.RESTART, watch.record(change + 63_000L, failed()))
+        var now = change + 33_000L
+        while (now < change + AddressWatch.SETTLE_AFTER_CHANGE_MS) {
+            assertEquals("${now - change}", AddressWatch.Action.NONE, watch.record(now, failed()))
+            now += 15_000L
+        }
+        // Only one that stays dead is replaced.
+        assertEquals(AddressWatch.Action.RESTART, watch.record(now, failed()))
 
-        // A tunnel that reconnects by itself keeps its address.
+        // A tunnel that reconnects by itself keeps its address, also when that takes minutes.
         val kept = AddressWatch(address, t0)
         kept.record(t0 + 5_000L, answered())
         kept.networkChanged(change)
         assertEquals(AddressWatch.Action.NONE, kept.record(change + 3_000L, failed()))
-        assertEquals(AddressWatch.Action.NONE, kept.record(change + 18_000L, answered()))
+        assertEquals(AddressWatch.Action.HIDE, kept.record(change + 18_000L, failed()))
+        assertEquals(AddressWatch.Action.NONE, kept.record(change + 240_000L, failed()))
+        assertEquals(AddressWatch.Action.SHOW, kept.record(change + 255_000L, answered()))
         assertTrue(kept.shown)
+
+        // A second switch while it was already failing starts the five minutes again.
+        val twice = AddressWatch(address, t0)
+        twice.record(t0 + 5_000L, answered())
+        twice.networkChanged(change)
+        twice.record(change + 3_000L, failed()); twice.record(change + 18_000L, failed())
+        twice.networkChanged(change + 200_000L)
+        assertEquals(AddressWatch.Action.NONE, twice.record(change + 320_000L, failed()))
+        assertEquals(AddressWatch.Action.RESTART, twice.record(change + 500_000L, failed()))
+
+        // An address that never answered is not thrown away by a switch either.
+        val fresh = AddressWatch(address, t0)
+        fresh.networkChanged(t0 + 20_000L)
+        assertEquals(AddressWatch.Action.NONE, fresh.record(t0 + 400_000L, failed()))
+        assertTrue(fresh.shown)
     }
 
     @Test

@@ -565,3 +565,76 @@ internal class ZoomImage(context: Context) : ImageView(context) {
         const val DOUBLE_TAP_ZOOM = 2.5f
     }
 }
+
+/**
+ * The chats in a circle around the finger that holds the drop-down. Sliding onto one and letting go opens
+ * it. A finger lifted where it was leaves the circle on screen, and then a tap chooses.
+ */
+internal class ChatWheel(
+    context: Context, private val names: List<String>, private val current: Int, private val unseen: Set<Int>,
+    private val accent: Int, private val surface: Int, private val ink: Int,
+) : View(context) {
+    private companion object {
+        const val RADIUS_DP = 140f
+        const val SPOT_DP = 64f
+        const val REACH_DP = 46f
+    }
+
+    private val density = resources.displayMetrics.density
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 2.5f * density; color = accent }
+    private val words = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; typeface = Typeface.DEFAULT_BOLD }
+    var spots: List<Pair<Float, Float>> = emptyList()
+        private set
+    /** The chat under the finger, or -1. */
+    var picked = -1
+        private set
+    var onPick: (Int) -> Unit = {}
+    var onClose: () -> Unit = {}
+
+    /** Places the circles around a finger at [x], [y] on a screen of this size. */
+    fun open(x: Float, y: Float, width: Float, height: Float) {
+        spots = ChatUi.wheelSpots(names.size, x, y, width, height, RADIUS_DP * density, (SPOT_DP / 2 + 6) * density)
+        contentDescription = "Chats: " + names.joinToString(", ")
+        invalidate()
+    }
+
+    /** The finger is here now. True when another chat came under it, or none any more. */
+    fun moveTo(x: Float, y: Float): Boolean {
+        val now = ChatUi.wheelPick(spots, x, y, REACH_DP * density)
+        if (now == picked) return false
+        picked = now
+        invalidate()
+        return true
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        canvas.drawColor(android.graphics.Color.argb(150, 20, 8, 14))
+        spots.forEachIndexed { index, (x, y) ->
+            val on = index == picked
+            val radius = SPOT_DP / 2 * density * (if (on) 1.16f else 1f)
+            fill.color = if (on) accent else surface
+            canvas.drawCircle(x, y, radius, fill)
+            // The chat that is open already wears a ring.
+            if (index == current && !on) canvas.drawCircle(x, y, radius - ring.strokeWidth / 2, ring)
+            words.color = if (on) android.graphics.Color.WHITE else ink
+            // Sized to the circle, not to the text setting: the name has to fit inside.
+            words.textSize = (if (names[index].length > 6) 11.5f else 13f) * density
+            canvas.drawText(names[index], x, y - (words.ascent() + words.descent()) / 2, words)
+            if (index in unseen) {
+                fill.color = if (on) android.graphics.Color.WHITE else accent
+                canvas.drawCircle(x + radius * .66f, y - radius * .66f, 4.5f * density, fill)
+            }
+        }
+    }
+
+    @Suppress("ClickableViewAccessibility")
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> moveTo(event.x, event.y)
+            MotionEvent.ACTION_UP -> { moveTo(event.x, event.y); if (picked >= 0) onPick(picked) else onClose() }
+            MotionEvent.ACTION_CANCEL -> onClose()
+        }
+        return true
+    }
+}

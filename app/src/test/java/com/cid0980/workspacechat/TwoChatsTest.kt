@@ -72,12 +72,12 @@ class TwoChatsTest {
     @Test
     fun switchingChatsIsRememberedAndMarksChat2AsUsed() {
         assertEquals(0, ChatService.current)
-        assertFalse(ChatService.bothChatsInUse(app))
+        assertFalse(ChatService.severalChatsInUse(app))
 
         ChatService.showChat(app, 1)
         assertEquals(1, ChatService.current)
         assertEquals(1, prefs.getInt("current_chat", 0))
-        assertTrue(ChatService.bothChatsInUse(app))
+        assertTrue(ChatService.severalChatsInUse(app))
         // The fields the widget and the task card read follow the chat on screen.
         ChatService.agentMessage = "Working for Chat 2"
         assertEquals("Working for Chat 2", ChatService.sides[1].agentMessage)
@@ -87,10 +87,16 @@ class TwoChatsTest {
         assertEquals(0, prefs.getInt("current_chat", 1))
         assertEquals("", ChatService.agentMessage)
         // Going back does not hide Chat 2 again.
-        assertTrue(ChatService.bothChatsInUse(app))
+        assertTrue(ChatService.severalChatsInUse(app))
         // A number that is not a chat cannot be shown.
         ChatService.showChat(app, 7)
-        assertEquals(1, ChatService.current)
+        assertEquals(ChatUi.TOGETHER, ChatService.current)
+        // Together has no agent of its own: the steps and the connection stay those of the chat that was open before it.
+        ChatService.showChat(app, 2)
+        ChatService.showChat(app, ChatUi.TOGETHER)
+        assertEquals(2, ChatService.agentChat)
+        assertEquals(2, prefs.getInt("agent_chat", 0))
+        assertEquals(ChatUi.TOGETHER, prefs.getInt("current_chat", 0))
     }
 
     @Test
@@ -221,9 +227,22 @@ class TwoChatsTest {
         assertEquals("Chat 2", ChatUi.chatName(1))
         assertEquals("Your agent", ChatUi.agentName(1, false))
         assertEquals("Your agent · Chat 2", ChatUi.agentName(1, true))
-        assertEquals("Chat 1, selected", ChatUi.chatSwitchWords(0, selected = true, unseen = true))
-        assertEquals("Chat 2, new messages", ChatUi.chatSwitchWords(1, selected = false, unseen = true))
-        assertEquals("Chat 2", ChatUi.chatSwitchWords(1, selected = false, unseen = false))
+        assertEquals("token3", ChatUi.chatKey("token", 2))
+        assertEquals("draft_together", ChatUi.chatKey("draft", ChatUi.TOGETHER))
+        assertEquals("Chat 3", ChatUi.chatName(2))
+        assertEquals("Together", ChatUi.chatName(ChatUi.TOGETHER))
+        assertEquals("Your agent · Chat 3", ChatUi.agentName(2, true))
+        assertEquals("Your agents · Together", ChatUi.agentName(ChatUi.TOGETHER, true))
+        assertEquals("Agent 2 · Together", ChatUi.agentName(ChatUi.TOGETHER, true, 2))
+        assertEquals("Chat 1 is open. Tap for the other chats, or hold and slide to one", ChatUi.chatSwitchWords(0, emptyList()))
+        assertEquals(
+            "Chat 2 is open. Tap for the other chats, or hold and slide to one. New replies in Chat 1 and Together",
+            ChatUi.chatSwitchWords(1, listOf(0, ChatUi.TOGETHER)),
+        )
+        assertEquals("Chat 1 · open", ChatUi.chatListLine(0, open = true, unseen = false))
+        assertEquals("Chat 3 · new reply", ChatUi.chatListLine(2, open = false, unseen = true))
+        assertEquals("Together", ChatUi.chatListLine(ChatUi.TOGETHER, open = false, unseen = false))
+        assertEquals("Prompt 3 copied. Paste it in your third Arena chat, then clear the clipboard.", ChatUi.promptCopied(2))
     }
 
     @Test

@@ -40,15 +40,15 @@ class ConnectionTest {
 
     @Test
     fun theCopiedWordsFollowTheStateOfTheAddress() {
-        assertEquals("URL: $main\nToken: abc", Connection.text(main, "abc", pending = false))
-        assertEquals(Connection.CHANGED_NOTE + "\nURL: $main\nToken: abc", Connection.text(main, "abc", pending = false, changed = true))
+        assertEquals(ChatUi.GUIDE_NOTE + "\nURL: $main\nToken: abc", Connection.text(main, "abc", pending = false))
+        assertEquals(Connection.CHANGED_NOTE + "\n" + ChatUi.GUIDE_NOTE + "\nURL: $main\nToken: abc", Connection.text(main, "abc", pending = false, changed = true))
         // An address that does not answer yet comes with the advice to keep trying.
-        assertEquals(ChatUi.NOT_LIVE_NOTE + "\nURL: $main\nToken: abc", Connection.text(main, "abc", pending = true))
+        assertEquals(ChatUi.GUIDE_NOTE + "\n" + ChatUi.NOT_LIVE_NOTE + "\nURL: $main\nToken: abc", Connection.text(main, "abc", pending = true))
         // While the second route is the one that works, its address is given, with the way back to the main one.
-        assertEquals("URL: $second\nToken: abc\n" + ChatUi.STAND_IN_NOTE, Connection.text(main, "abc", pending = true, second = second))
-        assertEquals("URL: $second\nToken: abc\n" + ChatUi.STAND_IN_NOTE, Connection.text(null, "abc", pending = false, second = second))
+        assertEquals(ChatUi.GUIDE_NOTE + "\nURL: $second\nToken: abc\n" + ChatUi.STAND_IN_NOTE, Connection.text(main, "abc", pending = true, second = second))
+        assertEquals(ChatUi.GUIDE_NOTE + "\nURL: $second\nToken: abc\n" + ChatUi.STAND_IN_NOTE, Connection.text(null, "abc", pending = false, second = second))
         // A live main address is always the one that is copied.
-        assertEquals("URL: $main\nToken: abc", Connection.text(main, "abc", pending = false, second = second))
+        assertEquals(ChatUi.GUIDE_NOTE + "\nURL: $main\nToken: abc", Connection.text(main, "abc", pending = false, second = second))
         assertNull(Connection.text(null, "abc", pending = false))
         assertNull(Connection.text(main, null, pending = false))
     }
@@ -74,7 +74,7 @@ class ConnectionTest {
         CopyReceiver().onReceive(app, sent)
 
         val clip = clipboard.primaryClip!!
-        assertEquals(Connection.CHANGED_NOTE + "\nURL: $main\nToken: test-token", clip.getItemAt(0).text.toString())
+        assertEquals(Connection.CHANGED_NOTE + "\n" + ChatUi.GUIDE_NOTE + "\nURL: $main\nToken: test-token", clip.getItemAt(0).text.toString())
         assertTrue(clip.description.extras.getBoolean("android.content.extra.IS_SENSITIVE"))
         assertEquals(Connection.COPIED, ShadowToast.getTextOfLatestToast())
         assertNull(shadowOf(manager).getNotification(ChatService.ADDRESS_NOTIFICATION))
@@ -103,17 +103,17 @@ class ConnectionTest {
 
         // No agent was ever connected: there is no old address to replace.
         CopyReceiver().onReceive(app, Intent(Connection.ACTION_COPY))
-        assertEquals("URL: $main\nToken: test-token", clipboard.primaryClip!!.getItemAt(0).text.toString())
+        assertEquals(ChatUi.GUIDE_NOTE + "\nURL: $main\nToken: test-token", clipboard.primaryClip!!.getItemAt(0).text.toString())
 
         // The agent last used another address.
         prefs.edit().putString("agent_url", "https://old-name.trycloudflare.com").commit()
         CopyReceiver().onReceive(app, Intent(Connection.ACTION_COPY))
-        assertEquals(Connection.CHANGED_NOTE + "\nURL: $main\nToken: test-token", clipboard.primaryClip!!.getItemAt(0).text.toString())
+        assertEquals(Connection.CHANGED_NOTE + "\n" + ChatUi.GUIDE_NOTE + "\nURL: $main\nToken: test-token", clipboard.primaryClip!!.getItemAt(0).text.toString())
 
         // The agent already uses this one.
         prefs.edit().putString("agent_url", main).commit()
         CopyReceiver().onReceive(app, Intent(Connection.ACTION_COPY))
-        assertEquals("URL: $main\nToken: test-token", clipboard.primaryClip!!.getItemAt(0).text.toString())
+        assertEquals(ChatUi.GUIDE_NOTE + "\nURL: $main\nToken: test-token", clipboard.primaryClip!!.getItemAt(0).text.toString())
     }
 
     @Test
@@ -130,7 +130,7 @@ class ConnectionTest {
         assertEquals(ChatUi.STAND_IN_NOTICE, notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
         CopyReceiver().onReceive(app, shadowOf(notification.actions.single().actionIntent).savedIntent)
         assertEquals(
-            Connection.CHANGED_NOTE + "\nURL: $second\nToken: test-token\n" + ChatUi.STAND_IN_NOTE,
+            Connection.CHANGED_NOTE + "\n" + ChatUi.GUIDE_NOTE + "\nURL: $second\nToken: test-token\n" + ChatUi.STAND_IN_NOTE,
             clipboard.primaryClip!!.getItemAt(0).text.toString(),
         )
     }
@@ -144,12 +144,12 @@ class ConnectionTest {
         ChatService.showChat(app, 1)
         assertTrue(Connection.copy(app))
 
-        assertEquals("URL: $main\nToken: second-token", clipboard.primaryClip!!.getItemAt(0).text.toString())
+        assertEquals(ChatUi.GUIDE_NOTE + "\nURL: $main\nToken: second-token", clipboard.primaryClip!!.getItemAt(0).text.toString())
         // Once both chats are in use, the answer names the chat, so the token goes to the right Arena chat.
         assertEquals("Chat 2 connection copied. Paste it in that Arena chat, then clear the clipboard.", Connection.copiedWords(app))
         ChatService.showChat(app, 0)
         assertTrue(Connection.copy(app))
-        assertEquals("URL: $main\nToken: first-token", clipboard.primaryClip!!.getItemAt(0).text.toString())
+        assertEquals(ChatUi.GUIDE_NOTE + "\nURL: $main\nToken: first-token", clipboard.primaryClip!!.getItemAt(0).text.toString())
         assertEquals("Chat 1 connection copied. Paste it in that Arena chat, then clear the clipboard.", Connection.copiedWords(app))
     }
 }

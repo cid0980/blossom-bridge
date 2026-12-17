@@ -105,13 +105,17 @@ internal class AddressWatch(val address: String, val startedMs: Long) {
     var shown = true; private set
     private var fails = 0
     private var failingSince = 0L
-    @Volatile private var hurryUntil = 0L
+    @Volatile private var settlingUntil = 0L
     private var lastOutcome: AddressCheck.Outcome? = null
     private var lastMs = -1L
     private var lastDetail = ""
 
-    /** The network under the tunnel changed. A tunnel that does not come back gets less time before it is replaced. */
-    fun networkChanged(now: Long) { hurryUntil = now + HURRY_FOR_MS }
+    /**
+     * The network under the tunnel changed, from Wi-Fi to mobile data or back. The tunnel finds its way back
+     * by itself and keeps its address, so it gets more time before it is replaced, not less: a new tunnel
+     * means a new address, which has to be pasted in Arena again.
+     */
+    fun networkChanged(now: Long) { settlingUntil = now + SETTLE_AFTER_CHANGE_MS }
 
     fun record(now: Long, result: AddressCheck.Result): Action {
         if (result.outcome == AddressCheck.Outcome.NO_NETWORK) return Action.NONE
@@ -126,8 +130,7 @@ internal class AddressWatch(val address: String, val startedMs: Long) {
         if (!confirmed) return Action.NONE
         fails++
         if (failingSince == 0L) failingSince = now
-        val patience = if (now < hurryUntil) HURRIED_RESTART_AFTER_MS else RESTART_AFTER_MS
-        if (fails >= RESTART_FAILS && now - failingSince >= patience) return Action.RESTART
+        if (fails >= RESTART_FAILS && now - failingSince >= RESTART_AFTER_MS && now >= settlingUntil) return Action.RESTART
         if (fails >= HIDE_FAILS && shown) { shown = false; return Action.HIDE }
         return Action.NONE
     }
@@ -159,8 +162,8 @@ internal class AddressWatch(val address: String, val startedMs: Long) {
         const val HIDE_FAILS = 2
         const val RESTART_FAILS = 3
         const val RESTART_AFTER_MS = 180_000L
-        const val HURRIED_RESTART_AFTER_MS = 60_000L
-        const val HURRY_FOR_MS = 120_000L
+        /** After a switch between Wi-Fi and mobile data the tunnel has this long to come back with the same address. */
+        const val SETTLE_AFTER_CHANGE_MS = 300_000L
         /** An address that still has not answered after this long is checked once a minute, like any other. */
         const val PATIENT_AFTER_MS = 900_000L
     }

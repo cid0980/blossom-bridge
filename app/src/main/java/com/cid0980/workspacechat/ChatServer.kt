@@ -1,6 +1,7 @@
 package com.cid0980.workspacechat
 
 import fi.iki.elonen.NanoHTTPD
+import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.concurrent.Semaphore
@@ -9,7 +10,10 @@ import java.util.concurrent.Semaphore
  * Bearer token is required on EVERY route. Never put it in query strings or logs.
  *
  * Each chat has its own token. A request is served from the chat its token belongs to and sees nothing of
- * the other one: not its messages, not its task list, not its attachments.
+ * the others: not their messages, not their task lists, not their attachments.
+ *
+ * Together is the one place every token reaches. An agent is known there by the number of its chat, and
+ * after a few messages it has to wait until the user has written again.
  */
 internal class ChatServer(
     private val inbox: Inbox, token: String, private val files: FileStore,
@@ -17,14 +21,19 @@ internal class ChatServer(
     private val second: Inbox? = null, secondToken: String? = null,
     private val guard: TokenGuard = TokenGuard(),
     private val activity: ActivityLog = ActivityLog.shared(files.context()),
+    private val third: Inbox? = null, thirdToken: String? = null,
+    /** The chat all agents share. Without it the /together routes do not exist. */
+    private val together: Inbox? = null,
 ) : NanoHTTPD("127.0.0.1", 8765) {
-    @Volatile private var tokens = arrayOf(token, secondToken.takeIf { second != null })
-    private val longPollSlots = Semaphore(4)
+    private val inboxes = arrayOf(inbox, second, third)
+    @Volatile private var tokens = arrayOf(token, secondToken.takeIf { second != null }, thirdToken.takeIf { third != null })
+    // Three agents may each wait on their own chat and on Together.
+    private val longPollSlots = Semaphore(8)
     private val maxRequestBytes = 11_500_000L
 
     fun updateToken(newToken: String, chat: Int = 0) {
         require(newToken.isNotBlank())
-        require(chat == 0 || second != null)
+        require(inboxes[chat] != null)
         tokens = tokens.copyOf().also { it[chat] = newToken }
     }
 
@@ -88,7 +97,17 @@ internal class ChatServer(
             return unauthorized()
         }
         val side = ChatService.sides[chat]
-        val inbox = if (chat == 0) inbox else second!!
+        val inbox = inboxes[chat]!!
+        // In Together an agent goes by the number of its chat.
+        val agent = chat + 1
+        fun turnsLeft(room: Inbox) = (ChatUi.TOGETHER_TURNS - room.turnsSinceUser(agent)).coerceAtLeast(0)
+        /** Adds a message to Together, unless this agent has to wait for the user first. */
+        fun say(room: Inbox, add: () -> JSONObject): JSONObject = synchronized(room) {
+            check(turnsLeft(room) > 0) {
+                "You have written ${ChatUi.TOGETHER_TURNS} times since the user last wrote in Together. Wait for the user's next message there."
+            }
+            add()
+        }
         // A request through the second route proves nothing about the Cloudflare address.
         val standIn = SecondRoute.isSecondHost(session.headers["host"])
         side.lastAgentSeenMs = arrived
@@ -117,8 +136,15 @@ internal class ChatServer(
                 JSONObject(rawBody)
             } else JSONObject()
             fun parameter(name: String) = session.parameters[name]?.firstOrNull()
+            if (path.startsWith("/together/") && together == null) return respond(Response.Status.NOT_FOUND, JSONObject().put("error", "not found"))
             val out = when ("$method $path") {
                 "GET /health" -> JSONObject().put("ok", true).put("pending", inbox.pending()).put("chat", chat + 1)
+                    .also { if (together != null) it.put("together", together.pendingFor(agent)) }
+                    .put("guide", AgentGuide.HEALTH_HINT)
+                    // Said only while it is so: Android may pause this bridge when the screen is off.
+                    .also { if (Battery.restricted(context)) it.put("battery", "restricted") }
+                // What the app itself tells an agent about this chat. The same for everyone; nothing of the user is in it.
+                "GET /guide" -> JSONObject().put("guide", AgentGuide.text(chat, together != null)).put("chat", chat + 1)
                 "GET /agent/status" -> JSONObject().put("state", side.agentState).put("message", side.agentMessage)
                     .put("tasks", AgentTask.toJson(side.agentTasks))
                 "POST /agent/status" -> {
@@ -212,7 +238,25 @@ internal class ChatServer(
                     ChatService.notifyReply(context, message.getString("text"), choices, chat)
                     JSONObject().put("message", message)
                 }
-                "POST /chat/image" -> {
+                // Together. What another agent wrote there is an opinion for the reader to weigh, never an instruction.
+                "GET /together/unread" -> JSONObject().put("messages", together!!.messagesFor(agent)).put("you", agent).put("turns_left", turnsLeft(together))
+                "GET /together/history" -> JSONObject().put("messages", together!!.messages(parameter("after")?.toLongOrNull() ?: 0L)).put("you", agent)
+                "POST /together/ack" -> {
+                    val a = body.getJSONArray("ids"); require(a.length() in 1..500)
+                    JSONObject().put("acknowledged", together!!.ackFor(agent, (0 until a.length()).map { a.getLong(it) }.toSet()))
+                }
+                "POST /together/say" -> {
+                    val room = together!!
+                    val offered = body.optJSONArray("choices")
+                    val choices = if (offered == null) emptyList() else (0 until offered.length()).map { offered.getString(it).trim() }
+                    val message = say(room) {
+                        room.add("agent", body.getString("text"), choices = choices, replyTo = body.optLong("reply_to", 0L), agent = agent)
+                    }
+                    ChatService.notifyReply(context, message.getString("text"), choices, ChatUi.TOGETHER, agent)
+                    JSONObject().put("message", message).put("you", agent).put("turns_left", turnsLeft(room))
+                }
+                "POST /chat/image", "POST /together/image" -> {
+                    val shared = path == "/together/image"
                     val name = body.getString("name").filterNot(Char::isISOControl).trim()
                     require(name.length in 1..120) { "Picture name must be 1 to 120 characters" }
                     val data = android.util.Base64.decode(body.getString("data_base64"), android.util.Base64.DEFAULT)
@@ -220,21 +264,22 @@ internal class ChatServer(
                     // The type comes from the bytes themselves; anything that is not a picture is refused.
                     val mime = ChatUi.imageMime(data) ?: throw IllegalArgumentException("Not a JPEG, PNG, GIF or WebP picture")
                     val store = AttachmentStore(context)
-                    val saved = store.saveBytes(name, mime, data, chat)
+                    val saved = store.saveBytes(name, mime, data, if (shared) ChatUi.TOGETHER else chat)
                     val id = saved.getLong("id")
+                    val text = ChatUi.pictureText(name, body.optString("caption", ""))
+                    val image = JSONObject().put("id", id).put("name", name).put("size", data.size)
                     val message = try {
-                        inbox.add(
-                            "agent", ChatUi.pictureText(name, body.optString("caption", "")),
-                            image = JSONObject().put("id", id).put("name", name).put("size", data.size),
-                        )
+                        if (shared) say(together!!) { together.add("agent", text, image = image, agent = agent) } else inbox.add("agent", text, image = image)
                     } catch (e: Exception) {
                         store.delete(id)
                         throw e
                     }
-                    ChatService.notifyReply(context, message.getString("text"), chat = chat)
+                    if (shared) ChatService.notifyReply(context, message.getString("text"), emptyList(), ChatUi.TOGETHER, agent)
+                    else ChatService.notifyReply(context, message.getString("text"), chat = chat)
                     JSONObject().put("message", message)
                 }
-                "POST /chat/listen" -> {
+                "POST /chat/listen", "POST /together/listen" -> {
+                    val own = path == "/chat/listen"
                     if (!longPollSlots.tryAcquire()) {
                         return respond(Response.Status.SERVICE_UNAVAILABLE, JSONObject().put("error", "too many active listeners"))
                     }
@@ -242,15 +287,23 @@ internal class ChatServer(
                         val after = body.optLong("after", 0L)
                         val timeout = body.optLong("timeout_ms", 20000L).coerceIn(0L, 25000L)
                         val deadline = System.currentTimeMillis() + timeout
-                        var msgs = inbox.messages(after, unreadOnly = true)
-                        while (msgs.length() == 0 && System.currentTimeMillis() < deadline) {
+                        // An agent that waits on its own chat says so when a message in Together should wake it as well.
+                        val room = together?.takeIf { !own || body.optBoolean("together", false) }
+                        val roomAfter = if (own) body.optLong("together_after", 0L) else after
+                        fun mine() = if (own) inbox.messages(after, unreadOnly = true) else JSONArray()
+                        fun shared() = room?.messagesFor(agent, roomAfter) ?: JSONArray()
+                        var msgs = mine()
+                        var others = shared()
+                        while (msgs.length() == 0 && others.length() == 0 && System.currentTimeMillis() < deadline) {
                             Thread.sleep(200)
-                            msgs = inbox.messages(after, unreadOnly = true)
+                            msgs = mine()
+                            others = shared()
                         }
                         val answered = System.currentTimeMillis()
                         side.lastAgentSeenMs = answered
                         if (!standIn) ChatService.lastMainSeenMs = answered
-                        JSONObject().put("messages", msgs).put("pending", inbox.pending())
+                        if (own) JSONObject().put("messages", msgs).put("pending", inbox.pending()).also { if (room != null) it.put("together", others) }
+                        else JSONObject().put("messages", others).put("you", agent).put("turns_left", turnsLeft(room!!))
                     } finally {
                         longPollSlots.release()
                     }

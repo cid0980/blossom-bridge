@@ -20,11 +20,11 @@ internal object Connection {
     const val COPIED = "Connection copied. Paste it in Arena, then clear the clipboard."
     const val NOTHING = "The bridge has no address yet"
 
-    /** What is said after a copy. With both chats in use it names the chat, because each has its own token. */
+    /** What is said after a copy. With several chats in use it names the chat, because each has its own token. */
     fun copiedWords(chat: Int, bothInUse: Boolean): String =
         if (bothInUse) "${ChatUi.chatName(chat)} connection copied. Paste it in that Arena chat, then clear the clipboard." else COPIED
 
-    fun copiedWords(context: Context): String = copiedWords(ChatService.current, ChatService.bothChatsInUse(context))
+    fun copiedWords(context: Context): String = copiedWords(ChatService.agentChat, ChatService.severalChatsInUse(context))
 
     /** True when the agent of the open chat last used an address other than the one a copy would give now. */
     fun changed(context: Context): Boolean {
@@ -39,7 +39,7 @@ internal object Connection {
      */
     fun text(url: String?, token: String?, pending: Boolean, second: String? = null, changed: Boolean = false): String? {
         if (token == null) return null
-        val head = if (changed) CHANGED_NOTE + "\n" else ""
+        val head = (if (changed) CHANGED_NOTE + "\n" else "") + ChatUi.GUIDE_NOTE + "\n"
         return when {
             second != null && (url == null || pending) -> head + "URL: $second\nToken: $token\n" + ChatUi.STAND_IN_NOTE
             url == null -> null
@@ -52,15 +52,38 @@ internal object Connection {
     fun of(context: Context, chat: Int, changed: Boolean = false): String? =
         text(ChatService.url, ChatService.token(context, chat), ChatService.addressPending, ChatService.secondUrl, changed)
 
-    /** The connection of the chat that is open in the app. */
-    fun current(context: Context, changed: Boolean = false): String? = of(context, ChatService.current, changed)
+    /** The connection of the chat that is open in the app, or of the one that was open before Together. */
+    fun current(context: Context, changed: Boolean = false): String? = of(context, ChatService.agentChat, changed)
 
-    /** Android is told not to show the token in the clipboard preview. False when there was nothing to copy. */
-    fun copy(context: Context, changed: Boolean = false): Boolean {
-        val words = current(context, changed) ?: return false
-        val clip = ClipData.newPlainText("Blossom Bridge connection", words)
+    /**
+     * What the user pastes into a new Arena chat for one of the chats: where the handoff is, what to do, and
+     * the address and token of that chat. Null while there is no address or no token to give.
+     */
+    fun prompt(context: Context, chat: Int): String? {
+        val main = ChatService.url
+        val token = ChatService.token(context, chat)
+        // While the main address does not answer, a live second route is the one that works.
+        val standIn = ChatService.secondUrl?.takeIf { main == null || ChatService.addressPending }
+        val url = standIn ?: main
+        val note = when {
+            standIn != null -> ChatUi.STAND_IN_NOTE
+            ChatService.addressPending -> ChatUi.NOT_LIVE_NOTE
+            else -> ""
+        }
+        return if (url.isNullOrBlank() || token.isNullOrBlank()) null else ChatUi.newChatPrompt(url, token, note, chat)
+    }
+
+    /** Puts words that hold the token on the clipboard. Android is told not to show them in the clipboard preview. */
+    fun put(context: Context, label: String, words: String) {
+        val clip = ClipData.newPlainText(label, words)
         clip.description.extras = android.os.PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
         (context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(clip)
+    }
+
+    /** False when there was nothing to copy. */
+    fun copy(context: Context, changed: Boolean = false): Boolean {
+        val words = current(context, changed) ?: return false
+        put(context, "Blossom Bridge connection", words)
         return true
     }
 }

@@ -4,11 +4,13 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.os.Looper
 import android.text.Spanned
 import android.text.style.StyleSpan
 import android.util.Base64
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
@@ -82,7 +84,21 @@ class MainActivityTest {
         ChatService.agentState = "idle"
         ChatService.agentMessage = ""
         ChatService.agentTasks = emptyList()
+        // Android lets the bridge run with the screen off, unless a test is about the card that asks for it.
+        batteryRestricted(false)
     }
+
+    private fun batteryRestricted(restricted: Boolean) {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app.getSystemService(android.os.PowerManager::class.java)).setIgnoringBatteryOptimizations(app.packageName, !restricted)
+    }
+
+    private fun pass(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(ms))
+    private fun clip() = (RuntimeEnvironment.getApplication().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip!!.getItemAt(0).text.toString()
+
+    /** The drop-down at the top, which says which chat is open. */
+    private fun switchOf(root: View, chat: Int) =
+        find(root) { it.contentDescription?.toString()?.startsWith("${ChatUi.chatName(chat)} is open.") == true } as ViewGroup?
 
     @After
     fun reset() {
@@ -104,7 +120,7 @@ class MainActivityTest {
     private fun described(root: View, words: String) = find(root) { it.contentDescription?.toString() == words }
 
     @Test
-    fun theSwitchAtTheTopLeadsToChat2WithItsOwnMessagesAndItsOwnDraft() {
+    fun theDropDownAtTheTopLeadsToChat2WithItsOwnMessagesAndItsOwnDraft() {
         val app = RuntimeEnvironment.getApplication()
         val prefs = app.getSharedPreferences("settings", 0)
         prefs.edit().putString("token", "first-token").putString("token2", "second-token").commit()
@@ -113,39 +129,303 @@ class MainActivityTest {
         var root = contentOf(controller)
 
         assertNotNull(find(root) { it is TextView && it.text.toString().contains("This belongs to Chat 1") })
-        assertTrue(described(root, "Chat 1, selected")!!.isSelected)
-        assertFalse(described(root, "Chat 2")!!.isSelected)
+        // One drop-down says which chat is open. A tap lists them all.
+        val switch = switchOf(root, 0)!!
+        assertNotNull(text(switch, "Chat 1"))
+        assertEquals(emptyList<String>(), listLines())
         (find(root) { it is EditText } as EditText).setText("Half a thought")
+        switch.performClick()
+        assertEquals(listOf("Chat 1 · open", "Chat 2", "Chat 3", "Together"), listLines())
 
-        described(root, "Chat 2")!!.performClick()
-        shadowOf(Looper.getMainLooper()).idle()
+        pick("Chat 2")
 
         // Chat 2 is on screen and remembered. Nothing of Chat 1 is in it.
         assertEquals(1, ChatService.current)
         assertEquals(1, prefs.getInt("current_chat", 0))
         root = contentOf(controller)
-        assertTrue(described(root, "Chat 2, selected")!!.isSelected)
+        assertNotNull(text(switchOf(root, 1)!!, "Chat 2"))
         assertNull(find(root) { it is TextView && it.text.toString().contains("This belongs to Chat 1") })
         assertNotNull(text(root, "A second conversation"))
-        assertNotNull(text(root, ChatUi.CHAT_2_WELCOME))
+        assertNotNull(text(root, ChatUi.chatWelcome(1)))
         assertEquals("", (find(root) { it is EditText } as EditText).text.toString())
         assertEquals("Half a thought", prefs.getString("draft", null))
 
-        // Its welcome hands out its own connection.
-        text(root, "Copy Chat 2 connection")!!.performClick()
-        val copied = (app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip!!.getItemAt(0).text.toString()
+        // Its welcome hands out its own prompt, with its own token.
+        text(root, "Copy Chat 2 prompt")!!.performClick()
+        val copied = clip()
+        assertTrue(copied, copied.contains("This is my current phone chat connection for Chat 2 of the app."))
+        assertTrue(copied, copied.contains("You are Agent 2 there."))
         assertTrue(copied, copied.endsWith("URL: https://example.trycloudflare.com\nToken: second-token"))
         assertFalse(copied, copied.contains("first-token"))
+        assertEquals("Prompt 2 copied. Paste it in your second Arena chat, then clear the clipboard.", org.robolectric.shadows.ShadowToast.getTextOfLatestToast())
 
         // What is typed here stays here, and Chat 1 gets back what was typed there.
         (find(root) { it is EditText } as EditText).setText("For the other agent")
-        described(root, "Chat 1")!!.performClick()
-        shadowOf(Looper.getMainLooper()).idle()
+        switchOf(root, 1)!!.performClick()
+        assertEquals(listOf("Chat 1", "Chat 2 · open", "Chat 3", "Together"), listLines())
+        pick("Chat 1")
         root = contentOf(controller)
         assertEquals(0, ChatService.current)
         assertEquals("Half a thought", (find(root) { it is EditText } as EditText).text.toString())
         assertEquals("For the other agent", prefs.getString("draft2", null))
         assertNotNull(find(root) { it is TextView && it.text.toString().contains("This belongs to Chat 1") })
+    }
+
+    @Test
+    fun holdingTheDropDownPutsTheChatsInACircleAndSlidingToOneOpensIt() {
+        val controller = start()
+        var root = contentOf(controller)
+        val switch = switchOf(root, 0)!!
+
+        assertNull(controller.get().wheel)
+        assertTrue(switch.performLongClick())
+
+        // Every chat has a circle, all of them on the screen and none on top of another.
+        val wheel = controller.get().wheel!!
+        assertEquals(4, wheel.spots.size)
+        assertEquals(-1, wheel.picked)
+        wheel.spots.forEach { (x, y) ->
+            assertTrue("$x", x >= 0f && x <= root.width)
+            assertTrue("$y", y >= 0f && y <= root.height)
+        }
+        // The list that a tap opens is not there as well.
+        assertEquals(emptyList<String>(), listLines())
+
+        // The finger slides onto the last circle, which is Together, and lets go there.
+        val (x, y) = wheel.spots[ChatUi.TOGETHER]
+        assertTrue(wheel.moveTo(x, y))
+        assertEquals(ChatUi.TOGETHER, wheel.picked)
+        // Away from every circle nothing is chosen.
+        wheel.moveTo(-500f, -500f)
+        assertEquals(-1, wheel.picked)
+        wheel.moveTo(x, y)
+        wheel.onPick(wheel.picked)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertEquals(ChatUi.TOGETHER, ChatService.current)
+        root = contentOf(controller)
+        assertNull(controller.get().wheel)
+        assertNotNull(switchOf(root, ChatUi.TOGETHER))
+        assertNotNull(text(root, "All your agents in one place"))
+    }
+
+    @Test
+    fun aCircleThatWasLeftOpenClosesWithBackAndChangesNothing() {
+        val controller = start()
+        val root = contentOf(controller)
+        assertTrue(switchOf(root, 0)!!.performLongClick())
+        assertNotNull(controller.get().wheel)
+
+        @Suppress("DEPRECATION")
+        controller.get().onBackPressed()
+
+        assertNull(controller.get().wheel)
+        assertFalse(controller.get().isFinishing)
+        assertEquals(0, ChatService.current)
+    }
+
+    @Test
+    fun togetherShowsEachAgentByNameAndHandsOutAPromptForEveryArenaChat() {
+        val app = RuntimeEnvironment.getApplication()
+        val prefs = app.getSharedPreferences("settings", 0)
+        prefs.edit().putString("token", "first-token").putString("token2", "second-token").putString("token3", "third-token").commit()
+        ChatService.showChat(app, ChatUi.TOGETHER)
+        val room = ChatService.sharedInbox(app, ChatUi.TOGETHER)
+        val controller = start()
+        val root = contentOf(controller)
+
+        // Empty, it says what it is for and hands out one prompt for each Arena chat.
+        assertNotNull(text(root, "All your agents in one place"))
+        assertNotNull(text(root, ChatUi.TOGETHER_WELCOME))
+        assertEquals(
+            listOf("Copy prompt 1", "Paste it in your first Arena chat", "Copy prompt 2", "Paste it in your second Arena chat", "Copy prompt 3", "Paste it in your third Arena chat"),
+            texts(root).filter { it.startsWith("Copy prompt") || it.startsWith("Paste it in") },
+        )
+        text(root, "Copy prompt 3")!!.performClick()
+        val copied = clip()
+        assertTrue(copied, copied.contains("for Chat 3 of the app"))
+        assertTrue(copied, copied.contains("You are Agent 3 there."))
+        assertTrue(copied, copied.endsWith("URL: https://example.trycloudflare.com\nToken: third-token"))
+        assertEquals("Prompt 3 copied. Paste it in your third Arena chat, then clear the clipboard.", org.robolectric.shadows.ShadowToast.getTextOfLatestToast())
+        text(root, "Copy prompt 1")!!.performClick()
+        assertTrue(clip(), clip().endsWith("Token: first-token"))
+        assertTrue(clip(), clip().contains("You are Agent 1 there."))
+
+        // What you write here goes to Together and to no private chat.
+        assertEquals("Write to all your agents", (find(root) { it is EditText } as EditText).hint.toString())
+        (find(root) { it is EditText } as EditText).setText("Which of you is right?")
+        find(root) { it.contentDescription == "Send message" }!!.performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(0, inbox.messages().length())
+        val asked = room.messages().getJSONObject(0)
+        assertEquals("Which of you is right?", asked.getString("text"))
+        assertNotNull(find(root) { it is TextView && it.text.toString().endsWith(" · Not read yet") })
+
+        // Each answer carries the name of the agent that wrote it, and your message says who has read it.
+        room.add("agent", "The first plan.", agent = 1)
+        room.add("agent", "No, the second.", agent = 2)
+        room.ackFor(2, setOf(asked.getLong("id")))
+        pass(3000)
+        assertEquals(listOf("Agent 1", "Agent 2"), texts(root).filter { it.startsWith("Agent ") && it.length == 7 })
+        assertNotNull(text(root, "The first plan."))
+        assertNotNull(text(root, "No, the second."))
+        assertNotNull(find(root) { it is TextView && it.text.toString().endsWith(" · Read by Agent 2") })
+
+        // The line under the title says which agents are around right now.
+        ChatService.sides[0].lastAgentSeenMs = 0L
+        ChatService.sides[1].lastAgentSeenMs = System.currentTimeMillis()
+        ChatService.sides[2].lastAgentSeenMs = System.currentTimeMillis()
+        pass(2000)
+        assertNotNull(text(root, "Agents 2 and 3 here"))
+        // The steps of one agent stay in its own chat.
+        ChatService.agentChat = 1
+        ChatService.sides[1].agentState = "working"
+        ChatService.sides[1].agentTasks = AgentTask.parse(JSONArray("""[{"text":"Private step","state":"active"}]"""))
+        pass(2000)
+        assertNull(find(root) { it is TextView && it.text.toString().contains("Private step") })
+    }
+
+    @Test
+    fun aNewReplyWritesItselfOutWordAfterWordAndATapShowsTheRest() {
+        inbox.add("agent", "This one was here before.")
+        val controller = start()
+        val root = contentOf(controller)
+        // What was there when the chat was opened stands as it is.
+        assertNotNull(text(root, "This one was here before."))
+
+        val words = (1..150).joinToString(" ") { "word$it" }
+        inbox.add("agent", words)
+        pass(1000)
+
+        val reply = find(root) { it is TextView && it.text.toString().startsWith("word1 ") } as TextView
+        val begun = reply.text.toString()
+        assertTrue(begun, begun.length < words.length)
+        assertTrue(begun, words.startsWith(begun))
+        // Whole words only.
+        assertEquals(' ', words[begun.length])
+        pass(200)
+        val more = reply.text.toString()
+        assertTrue(more, more.length > begun.length && more.length < words.length && words.startsWith(more))
+        assertEquals(' ', words[more.length])
+        // The reply before it was not touched.
+        assertNotNull(text(root, "This one was here before."))
+
+        // A tap on the reply shows the rest at once.
+        val box = Rect()
+        assertTrue(reply.getGlobalVisibleRect(box))
+        controller.get().dispatchTouchEvent(MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_DOWN, box.exactCenterX(), box.exactCenterY(), 0))
+        assertEquals(words, reply.text.toString())
+        pass(500)
+        assertEquals(words, reply.text.toString())
+    }
+
+    @Test
+    fun aReplyWithSeveralPartsWritesThemOutOneAfterTheOther() {
+        val controller = start()
+        val root = contentOf(controller)
+        val first = (1..60).joinToString(" ") { "alpha$it" }
+        val code = (1..30).joinToString(" ") { "run$it" }
+        val last = (1..60).joinToString(" ") { "omega$it" }
+
+        inbox.add("agent", "$first\n\n```\n$code\n```\n\n$last")
+        pass(1000)
+
+        // The first part is under way; what comes after it is not on the page yet.
+        assertNotNull(find(root) { it is TextView && it.text.toString().startsWith("alpha1 ") })
+        assertNull(find(root) { it is TextView && it.text.toString().contains("run1") })
+        assertNull(find(root) { it is TextView && it.text.toString().contains("omega1") })
+
+        // Left alone it finishes by itself, in a few seconds whatever its length.
+        pass(6000)
+        assertNotNull(text(root, first))
+        assertNotNull(text(root, code))
+        assertNotNull(text(root, last))
+        // Leaving the screen never leaves half a reply behind.
+        inbox.add("agent", first.replace("alpha", "beta"))
+        pass(1000)
+        assertNull(text(root, first.replace("alpha", "beta")))
+        controller.pause()
+        assertNotNull(text(root, first.replace("alpha", "beta")))
+    }
+
+    @Test
+    fun aLongReplyThatWritesItselfOutGetsItsShowMoreWhenTheFoldIsFull() {
+        val controller = start()
+        val root = contentOf(controller)
+        val log = (1..40).joinToString("\n") { "Line $it of a long build log" }
+
+        inbox.add("agent", log)
+        pass(1000)
+
+        // Nothing to unfold while the first lines are still being written.
+        val reply = find(root) { it is TextView && it.text.toString().startsWith("Line 1 of") } as TextView
+        assertTrue(reply.text.length < log.length)
+        assertNull(text(root, "Show more"))
+
+        // Written or not, what is below the fold is there once the fold is full, behind "Show more".
+        pass(6000)
+        assertEquals(log, reply.text.toString())
+        assertEquals(1, texts(root).count { it == "Show more" })
+        text(root, "Show more")!!.performClick()
+        assertNull(text(root, "Show more"))
+        assertNotNull(text(root, "Show less"))
+    }
+
+    @Test
+    fun withTheSwitchOffInSettingsANewReplyIsThereAllAtOnce() {
+        RuntimeEnvironment.getApplication().getSharedPreferences("settings", 0).edit().putBoolean(ChatUi.KEY_TYPE_OUT, false).commit()
+        val controller = start()
+        val root = contentOf(controller)
+        val words = (1..150).joinToString(" ") { "word$it" }
+
+        inbox.add("agent", words)
+        pass(900)
+
+        assertNotNull(text(root, words))
+    }
+
+    @Test
+    fun aCardAsksForBatteryUseWhileAndroidMayPauseTheBridge() {
+        val app = RuntimeEnvironment.getApplication()
+        batteryRestricted(true)
+        val controller = start()
+        var root = contentOf(controller)
+
+        assertNotNull(text(root, Battery.CARD_TITLE))
+        assertNotNull(text(root, Battery.CARD_DETAIL))
+        text(root, Battery.CARD_BUTTON)!!.performClick()
+        val asked = shadowOf(app).nextStartedActivity
+        assertEquals(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, asked.action)
+        assertEquals("package:${app.packageName}", asked.dataString)
+
+        // Allowed on Android's screen, the card is gone when the chat comes back.
+        controller.pause()
+        batteryRestricted(false)
+        controller.resume()
+        pass(1000)
+        assertNull(text(root, Battery.CARD_TITLE))
+
+        // Closed, it stays closed, also the next time the app is opened.
+        batteryRestricted(true)
+        controller.pause().resume()
+        pass(1000)
+        find(root) { it.contentDescription == "Hide this card" }!!.performClick()
+        assertNull(text(root, Battery.CARD_TITLE))
+        assertTrue(app.getSharedPreferences("settings", 0).getBoolean(Battery.KEY_CARD_HIDDEN, false))
+        root = open()
+        assertNull(text(root, Battery.CARD_TITLE))
+    }
+
+    @Test
+    fun aNewAddressAndAStoppedBridgeComeBeforeTheBatteryCard() {
+        batteryRestricted(true)
+        ChatService.url = null
+        ChatService.state = "Stopped"
+
+        val root = open()
+
+        // A bridge that is off has nothing Android could pause.
+        assertNull(text(root, Battery.CARD_TITLE))
     }
 
     @Test
@@ -166,27 +446,28 @@ class MainActivityTest {
     }
 
     @Test
-    fun aDotOnTheSwitchSaysTheOtherChatHasNewReplies() {
+    fun aDotOnTheDropDownSaysAnotherChatHasNewReplies() {
         val app = RuntimeEnvironment.getApplication()
         val controller = start()
         var root = contentOf(controller)
-        assertNotNull(described(root, "Chat 2"))
+        val switch = switchOf(root, 0)!!
+        assertEquals(View.GONE, switch.getChildAt(1).visibility)
 
         ChatService.notifyReply(app, "Chat 2 is done.", emptyList(), 1)
         shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
 
-        val other = described(root, "Chat 2, new messages") as ViewGroup
-        assertEquals(View.VISIBLE, other.getChildAt(1).visibility)
-        // The chat on screen never gets a dot.
-        assertEquals(View.GONE, (described(root, "Chat 1, selected") as ViewGroup).getChildAt(1).visibility)
+        assertEquals(View.VISIBLE, switch.getChildAt(1).visibility)
+        assertEquals("Chat 1 is open. Tap for the other chats, or hold and slide to one. New replies in Chat 2", switch.contentDescription.toString())
+        // The list says which chat it is.
+        switch.performClick()
+        assertEquals(listOf("Chat 1 · open", "Chat 2 · new reply", "Chat 3", "Together"), listLines())
 
         // Opening that chat is what clears it.
-        other.performClick()
+        pick("Chat 2 · new reply")
         shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
         root = contentOf(controller)
         assertEquals(0, ChatService.sides[1].unseenCount)
-        assertNotNull(described(root, "Chat 2, selected"))
-        assertNotNull(described(root, "Chat 1"))
+        assertEquals(View.GONE, switchOf(root, 1)!!.getChildAt(1).visibility)
     }
 
     @Test
@@ -195,7 +476,7 @@ class MainActivityTest {
         val controller = start(Intent(app, MainActivity::class.java).putExtra(ChatService.EXTRA_CHAT, 1))
 
         assertEquals(1, ChatService.current)
-        assertNotNull(described(contentOf(controller), "Chat 2, selected"))
+        assertNotNull(switchOf(contentOf(controller), 1))
         // It is used once: turning the phone must not jump back to that chat later.
         assertFalse(controller.get().intent.hasExtra(ChatService.EXTRA_CHAT))
 
@@ -203,7 +484,7 @@ class MainActivityTest {
         controller.newIntent(Intent(app, MainActivity::class.java).putExtra(ChatService.EXTRA_CHAT, 0))
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals(0, ChatService.current)
-        assertNotNull(described(contentOf(controller), "Chat 1, selected"))
+        assertNotNull(switchOf(contentOf(controller), 0))
     }
 
     @Test

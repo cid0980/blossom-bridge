@@ -356,12 +356,12 @@ class SettingsActivity : Activity() {
         statusBadge = badge; statusDot = dot; statusWord = word; statusDetail = status.detail; statusKey = ""
     }
 
-    /** With both chats in use, the rows that hand out a token say which chat's token it is: the one open in the app. */
-    private val bothChats get() = ChatService.bothChatsInUse(this)
-    private val chatName get() = ChatUi.chatName(ChatService.current)
+    /** With several chats in use, the rows that hand out a token say which chat's token it is: the one open in the app. */
+    private val bothChats get() = ChatService.severalChatsInUse(this)
+    private val chatName get() = ChatUi.chatName(ChatService.agentChat)
 
     /** A chat whose connection was copied here is in use from then on, also when it was never opened. */
-    private fun handedOut(chat: Int) { if (chat == 1) ChatService.useChat2(this) }
+    private fun handedOut(chat: Int) { if (chat > 0) ChatService.useSeveralChats(this) }
 
     private fun copyConnection() = copyLine(
         "Copy connection details", if (bothChats) "The address and the token of $chatName" else "The HTTPS address and the token together",
@@ -442,6 +442,9 @@ class SettingsActivity : Activity() {
         toggle("Replies in bubbles", ChatUi.KEY_REPLY_BUBBLES, false, {
             if (it) "Replies sit in bubbles beside the portrait" else "Replies are plain text on the page"
         })
+        toggle("Replies write themselves out", ChatUi.KEY_TYPE_OUT, true, {
+            if (it) "A new reply appears word after word; a tap shows the rest" else "A new reply appears all at once"
+        })
         caption("Blossom pink in light mode, deep plum in dark mode. Your own messages always sit in a bubble.")
 
         section("Text size")
@@ -516,30 +519,19 @@ class SettingsActivity : Activity() {
         }
         refreshStatus()
 
-        // Each chat has its own rows, so both can be handed out without switching chats in the app.
-        for (chat in 0..1) {
+        // Each chat has its own rows, so all can be handed out without switching chats in the app.
+        for (chat in 0 until ChatUi.CHATS) {
             val name = ChatUi.chatName(chat)
             section("For the agent in $name")
             copyLine("Copy $name prompt", "For a new Arena chat: handoff, address and token", "Blossom Bridge new Arena prompt",
                 "Wait for a connected tunnel, then copy the prompt") {
-                val main = ChatService.url
-                val token = ChatService.token(this, chat)
-                // While the main address does not answer, a live second route is the one that works.
-                val standIn = ChatService.secondUrl?.takeIf { main == null || ChatService.addressPending }
-                val url = standIn ?: main
-                val note = when {
-                    standIn != null -> ChatUi.STAND_IN_NOTE
-                    ChatService.addressPending -> ChatUi.NOT_LIVE_NOTE
-                    else -> ""
-                }
-                if (url.isNullOrBlank() || token.isNullOrBlank()) null
-                else ChatUi.newChatPrompt(url, token, note, name).also { handedOut(chat) }
+                Connection.prompt(this, chat)?.also { handedOut(chat) }
             }
             copyLine("Copy $name connection", "The address and the token of $name", "Blossom Bridge connection", "The bridge is not connected yet") {
                 Connection.of(this, chat)?.also { handedOut(chat) }
             }
         }
-        caption("Each chat has its own token, so an Arena chat only sees the conversation you gave it. Share these details only with an agent you trust.")
+        caption("Each chat has its own token, so an Arena chat only sees the conversation you gave it, and Together, which all of them share. Give each Arena chat its own prompt, and share these details only with an agent you trust.")
 
         section("While the address is not live")
         toggle("Second route", SecondRoute.KEY, false, {
@@ -604,6 +596,13 @@ class SettingsActivity : Activity() {
         open("Battery use", if (batteryFree) "Unrestricted: Android lets the bridge run all the time"
             else "Restricted: Android may pause the bridge while the phone rests") { askAndroidForBattery() }
         caption("With both, the bridge keeps answering while the phone rests in your pocket.")
+        // Some makers add a battery saver of their own, which Android's setting does not reach.
+        Battery.makerSteps()?.let { steps ->
+            section("This phone's own battery saver")
+            val page = open("Open the phone's page for this app", "Its battery and background switches are there") {}
+            page.box.setOnClickListener { if (!Battery.appPage(this)) page.detail.text = "Open the phone's Settings, Apps, Blossom Bridge" }
+            caption(steps)
+        }
 
         section("After a restart")
         toggle("Start after a restart", BootReceiver.KEY, true, {

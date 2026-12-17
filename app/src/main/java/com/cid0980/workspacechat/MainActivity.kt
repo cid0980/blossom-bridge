@@ -55,6 +55,18 @@ class MainActivity : Activity() {
     }
 
     private class Quote(val id: Long, val agent: Boolean, val text: String)
+    /**
+     * A reply that is writing itself out. [steps] are its blocks in reading order, each with the text view
+     * inside it; [texts] is what each of them says in the end.
+     */
+    private class Typing(
+        val bubble: View, val steps: List<Pair<View, TextView>>, val texts: List<CharSequence>, val step: Int, val fold: TypedFold?,
+    ) {
+        var block = 0
+        var shown = 0
+    }
+    /** A long reply that is folded: [full] says that the folded part is filled, [end] puts "Show more" back. */
+    private class TypedFold(val full: () -> Boolean, val end: () -> Unit)
     /** A sent message being corrected. [draft] is what was in the typing box before, put back afterwards. */
     private class Edit(val id: Long, val text: String, val draft: String)
 
@@ -69,8 +81,12 @@ class MainActivity : Activity() {
         val plain: Boolean,
         /** Answer buttons under an agent message, the text views search looks through, and how to unfold a long reply. */
         val choices: View?, val searchable: List<TextView>, val open: (() -> Unit)?,
+        /** In Together: the number of the agent that wrote this, and the label that says so. */
+        val who: Int = 0, val name: TextView? = null,
     ) {
         var tail: Boolean? = null
+        /** In Together: the agents that have read this message. */
+        var readBy: List<Int> = emptyList()
     }
 
     private val dark by lazy { getSharedPreferences("settings", MODE_PRIVATE).getBoolean("dark", false) }
@@ -80,8 +96,10 @@ class MainActivity : Activity() {
     /** Small, Normal or Large, as chosen in Settings. Only the messages follow it. */
     private val textChoice by lazy { getSharedPreferences("settings", MODE_PRIVATE).getString(ChatUi.KEY_TEXT_SIZE, null) }
     private val textScale by lazy { ChatUi.textScale(textChoice) }
-    /** The chat this screen shows. It stays the same until the screen is built again for the other one. */
+    /** The chat this screen shows. It stays the same until the screen is built again for another one. */
     private var chat = 0
+    /** Together is on screen: the chat every agent shares. */
+    private val shared get() = chat == ChatUi.TOGETHER
     /** The phone's storage, for delete requests. Tests put a folder of their own here. */
     internal var storage: PhoneStorage? = null
         get() = field ?: PhoneStorage(applicationContext).also { field = it }
@@ -91,8 +109,19 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var statusDot: View
     private lateinit var chatSwitch: LinearLayout
-    private val chatDots = arrayOfNulls<View>(2)
-    private var lastOtherUnseen = -1
+    private lateinit var switchDot: View
+    private var lastUnseen: List<Int>? = null
+    private var typing: Typing? = null
+    /** While a row is built for a reply that will write itself out, its blocks are noted here. */
+    private var typed: MutableList<Pair<View, TextView>>? = null
+    private var typedFold: TypedFold? = null
+    private var renderedOnce = false
+    /** The chats in a circle, while the drop-down is held. */
+    internal var wheel: ChatWheel? = null
+    private val wheelOrigin = IntArray(2)
+    private var touchX = 0f
+    private var touchY = 0f
+    private var touched = false
     private lateinit var messages: LinearLayout
     private lateinit var content: LinearLayout
     private lateinit var typingRow: LinearLayout
@@ -137,6 +166,8 @@ class MainActivity : Activity() {
     private var turnChevron = false
     private var lastNotice = ChatUi.Notice.NONE
     private var lastNoticeDetail = ""
+    /** Android may pause the bridge with the screen off, and the card that says so was not closed. Looked up when the screen comes back. */
+    private var batteryAsk = false
     private var offlineSince = 0L
     private val searchHits = ArrayList<Row>()
     private var searchIndex = -1
@@ -210,27 +241,37 @@ class MainActivity : Activity() {
             val online = ChatService.url != null || standIn
             val inbox = ChatService.sharedInbox(this@MainActivity, chat)
             val unread = inbox.pending()
-            val lastSeen = ChatService.lastAgentSeenMs
-            val presence = ChatUi.presence(now, lastSeen, ChatService.agentState)
+            // Together has no agent of its own: whoever of the three is around counts.
+            val sides = if (shared) ChatService.sides.take(ChatUi.CHATS) else listOf(ChatService.sides[chat])
+            val presences = sides.map { ChatUi.presence(now, it.lastAgentSeenMs, it.agentState) }
+            val lastSeen = sides.maxOf { it.lastAgentSeenMs }
+            val presence = presences.maxByOrNull { it.ordinal }!!
             val present = presence == ChatUi.Presence.WORKING || presence == ChatUi.Presence.LISTENING
+            val here = presences.indices.filter { presences[it] == ChatUi.Presence.WORKING || presences[it] == ChatUi.Presence.LISTENING }.map { it + 1 }
             // A new address that does not answer yet says so instead of talking about an agent that cannot be there.
             val pending = ChatService.url != null && ChatService.addressPending && !standIn
-            setText(status, if (pending) ChatService.state else ChatUi.headerStatus(online, ChatService.state, presence, now, lastSeen, unread))
+            setText(status, when {
+                pending -> ChatService.state
+                shared -> ChatUi.togetherStatus(online, ChatService.state, here, unread)
+                else -> ChatUi.headerStatus(online, ChatService.state, presence, now, lastSeen, unread)
+            })
             val dotColor = if (!online) Color.rgb(214, 200, 205) else if (present) Color.rgb(127, 224, 174) else Color.rgb(240, 196, 110)
             if (dotColor != lastDotColor) { lastDotColor = dotColor; statusDot.background = oval(dotColor) }
             if (online) offlineSince = 0L else if (offlineSince == 0L) offlineSince = now
             val settings = getSharedPreferences("settings", MODE_PRIVATE)
             // An agent that is here through the second route already has a connection that works.
-            val changed = !(standIn && present) && ChatUi.addressChanged(
+            // A new address is a matter between you and one agent; Together leaves it to the chats.
+            val changed = !shared && !(standIn && present) && ChatUi.addressChanged(
                 ChatService.url, ChatService.agentUrl(this@MainActivity, chat), settings.getString(ChatUi.chatKey("dismissed_url", chat), null),
             )
-            renderNotice(ChatUi.notice(changed, online, now - offlineSince, present, unread))
-            showOtherChat(ChatService.sides[1 - chat].unseenCount)
+            renderNotice(ChatUi.notice(changed, online, now - offlineSince, present, unread, batteryAsk))
+            showUnseen(unseenChats())
             if (inbox.revision != lastRevision) {
                 lastRevision = inbox.revision; render(inbox)
             }
             show(typingRow, online && ChatUi.replyComing(now, presence, lastUserAckMs, agentRepliedSince))
-            renderTasks(online && presence == ChatUi.Presence.WORKING)
+            // Each agent's steps stay in its own chat.
+            renderTasks(!shared && online && presence == ChatUi.Presence.WORKING)
             handler.postDelayed(this, 850)
         }
     }
@@ -310,7 +351,7 @@ class MainActivity : Activity() {
     /** The chat a notification asked for, read once and then removed from the intent. */
     private fun chatAsked(from: Intent?): Int? {
         if (from == null || !from.hasExtra(ChatService.EXTRA_CHAT)) return null
-        val asked = from.getIntExtra(ChatService.EXTRA_CHAT, 0).coerceIn(0, 1)
+        val asked = from.getIntExtra(ChatService.EXTRA_CHAT, 0).coerceIn(0, ChatUi.TOGETHER)
         from.removeExtra(ChatService.EXTRA_CHAT)
         return asked
     }
@@ -320,7 +361,7 @@ class MainActivity : Activity() {
         chatAsked(intent)?.let { switchChat(it) }
     }
 
-    /** Puts the other chat on screen. What was typed stays with the chat it was typed in. */
+    /** Puts another chat on screen. What was typed stays with the chat it was typed in. */
     internal fun switchChat(to: Int) {
         if (to == chat || isDestroyed) return
         saveDraft()
@@ -328,34 +369,86 @@ class MainActivity : Activity() {
         recreate()
     }
 
-    /** Chat 1 and Chat 2 at the top of the banner. Each has its own messages, steps and token. */
+    /**
+     * The drop-down at the top of the banner. A tap lists the chats; holding it puts them in a circle around
+     * the finger, and sliding onto one opens it.
+     */
+    @Suppress("ClickableViewAccessibility")
     private fun buildChatSwitch(): View {
-        chatSwitch = row().apply { background = bg(Color.argb(if (dark) 120 else 96, 0, 0, 0), 18); setPadding(dp(2), dp(2), dp(2), dp(2)) }
-        for (index in 0..1) {
-            val selected = index == chat
-            val part = row().apply {
-                gravity = Gravity.CENTER; minimumHeight = dp(32); setPadding(dp(13), 0, dp(13), 0)
-                if (selected) background = bg(Color.argb(238, 255, 255, 255), 16)
-                isSelected = selected
-                contentDescription = ChatUi.chatSwitchWords(index, selected, false)
-                setOnClickListener { switchChat(index) }
+        val dusk = Color.rgb(56, 26, 36)
+        chatSwitch = row().apply {
+            background = bg(Color.argb(238, 255, 255, 255), 18); gravity = Gravity.CENTER
+            minimumHeight = dp(36); setPadding(dp(14), 0, dp(6), 0)
+            contentDescription = ChatUi.chatSwitchWords(chat, emptyList())
+            setOnClickListener { showChatList(it) }
+            setOnLongClickListener { openWheel(it) }
+            setOnTouchListener { view, event ->
+                touchX = event.rawX; touchY = event.rawY; touched = true
+                val shown = wheel
+                if (shown != null) when (event.actionMasked) {
+                    MotionEvent.ACTION_MOVE ->
+                        if (shown.moveTo(event.rawX - wheelOrigin[0], event.rawY - wheelOrigin[1])) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    // A finger lifted on a chat opens it. Lifted anywhere else, the circle stays for a tap.
+                    MotionEvent.ACTION_UP -> shown.picked.let { if (it >= 0) { closeWheel(); switchChat(it) } }
+                    MotionEvent.ACTION_CANCEL -> closeWheel()
+                }
+                false
             }
-            part.addView(label(ChatUi.chatName(index), 12.5f, if (selected) Color.rgb(56, 26, 36) else Color.WHITE, true).apply { includeFontPadding = false })
-            // A dot says that the chat that is not on screen has replies that were not seen yet.
-            val dot = View(this).apply { background = oval(Color.rgb(255, 176, 196)); visibility = View.GONE }
-            part.addView(dot, LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginStart = dp(6) })
-            chatDots[index] = dot
-            chatSwitch.addView(part, LinearLayout.LayoutParams(-2, -2))
         }
+        chatSwitch.addView(label(ChatUi.chatName(chat), 13f, dusk, true).apply { includeFontPadding = false })
+        // A dot says that a chat that is not on screen has replies that were not seen yet.
+        switchDot = View(this).apply { background = oval(Color.rgb(226, 80, 122)); visibility = View.GONE }
+        chatSwitch.addView(switchDot, LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginStart = dp(6) })
+        chatSwitch.addView(ImageView(this).apply {
+            setImageDrawable(IconDrawable(IconDrawable.Kind.DOWN, dusk, dp(2).toFloat()))
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginStart = dp(2) })
         return chatSwitch
     }
 
-    private fun showOtherChat(unseen: Int) {
-        if (unseen == lastOtherUnseen) return
-        lastOtherUnseen = unseen
-        val other = 1 - chat
-        chatDots[other]?.let { show(it, unseen > 0) }
-        chatSwitch.getChildAt(other).contentDescription = ChatUi.chatSwitchWords(other, false, unseen > 0)
+    /** The other chats that have replies you have not seen. */
+    private fun unseenChats() = (0..ChatUi.TOGETHER).filter { it != chat && ChatService.sides[it].unseenCount > 0 }
+
+    private fun showUnseen(unseen: List<Int>) {
+        if (unseen == lastUnseen) return
+        lastUnseen = unseen
+        show(switchDot, unseen.isNotEmpty())
+        chatSwitch.contentDescription = ChatUi.chatSwitchWords(chat, unseen)
+    }
+
+    /** The list a tap on the drop-down opens: every chat, the open one marked. */
+    private fun showChatList(anchor: View) {
+        val unseen = unseenChats()
+        showList(anchor, true, (0..ChatUi.TOGETHER).map { index ->
+            Choice(if (index == chat) IconDrawable.Kind.CHECK else IconDrawable.Kind.NEXT, ChatUi.chatListLine(index, index == chat, index in unseen)) { switchChat(index) }
+        })
+    }
+
+    /** Holding the drop-down puts the chats in a circle around the finger. */
+    private fun openWheel(anchor: View): Boolean {
+        if (wheel != null) return true
+        openList?.dismiss()
+        val area = findViewById<View>(android.R.id.content)
+        area.getLocationOnScreen(wheelOrigin)
+        if (!touched) {
+            // No finger to go by (a screen reader's long press): the circle opens around the drop-down itself.
+            val at = IntArray(2).also(anchor::getLocationOnScreen)
+            touchX = at[0] + anchor.width / 2f; touchY = at[1] + anchor.height / 2f
+        }
+        val made = ChatWheel(this, (0..ChatUi.TOGETHER).map(ChatUi::chatName), chat, unseenChats().toSet(), c.accent, c.surface, c.ink)
+        made.open(touchX - wheelOrigin[0], touchY - wheelOrigin[1], area.width.toFloat(), area.height.toFloat())
+        made.onPick = { closeWheel(); switchChat(it) }
+        made.onClose = { closeWheel() }
+        addContentView(made, ViewGroup.LayoutParams(-1, -1))
+        wheel = made
+        anchor.parent?.requestDisallowInterceptTouchEvent(true)
+        return true
+    }
+
+    private fun closeWheel() {
+        val shown = wheel ?: return
+        wheel = null
+        (shown.parent as? ViewGroup)?.removeView(shown)
     }
 
     private fun buildHeader(): View {
@@ -417,7 +510,7 @@ class MainActivity : Activity() {
         bar.addView(icon(IconDrawable.Kind.MENU, Color.WHITE, "Menu").apply { setOnClickListener { showMenu(it) } },
             LinearLayout.LayoutParams(dp(48), dp(44)))
         header.addView(bar, FrameLayout.LayoutParams(-1, -1))
-        header.addView(buildChatSwitch(), FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { topMargin = dp(12); marginEnd = dp(12) })
+        header.addView(buildChatSwitch(), FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { topMargin = dp(10); marginEnd = dp(12) })
         return header
     }
 
@@ -488,7 +581,7 @@ class MainActivity : Activity() {
         input = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                 InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
-            hint = "Reply to your agent"; textSize = 16f
+            hint = if (shared) "Write to all your agents" else "Reply to your agent"; textSize = 16f
             setTextColor(c.ink); setHintTextColor(c.muted); background = null
             highlightColor = c.accentSoft
             textCursorDrawable?.setTint(c.accent)
@@ -724,7 +817,8 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(dp(4), -1).apply { marginEnd = dp(8) })
         val words = col()
         val fromAgent = quote.optString("from") == "agent"
-        words.addView(label(if (fromAgent) "Your agent" else "You", 12f, if (onRose) Color.WHITE else c.accent, true))
+        val number = quote.optInt("agent")
+        words.addView(label(if (!fromAgent) "You" else if (number > 0) ChatUi.agentLabel(number) else "Your agent", 12f, if (onRose) Color.WHITE else c.accent, true))
         words.addView(label(quote.optString("text"), 13f, if (onRose) Color.argb(228, 255, 255, 255) else c.muted).apply {
             maxLines = 2; ellipsize = TextUtils.TruncateAt.END
         })
@@ -803,16 +897,28 @@ class MainActivity : Activity() {
             setImageResource(R.drawable.character_welcome)
             scaleType = ImageView.ScaleType.FIT_CENTER
             contentDescription = "Your assistant greeting you among cherry blossoms"
-        }, LinearLayout.LayoutParams(-1, dp(300)))
+        }, LinearLayout.LayoutParams(-1, dp(if (shared) 220 else 300)))
         val copy = col().apply { setPadding(dp(18), dp(12), dp(18), dp(18)) }
-        copy.addView(label(if (chat == 0) "A little space to create together" else "A second conversation", 19f).apply { typeface = Typeface.SERIF })
-        copy.addView(label(if (chat == 0) "Send a message while your agent works. Your chat stays here; when Arena finishes a turn, say ‘resume’ there to continue." else ChatUi.CHAT_2_WELCOME, 14f, c.muted).apply {
-            setPadding(0, dp(7), 0, 0); setLineSpacing(0f, 1.15f)
-        })
-        if (chat == 1) copy.addView(label("Copy Chat 2 connection", 14f, c.onAccent, true).apply {
+        copy.addView(label(ChatUi.welcomeTitle(chat), 19f).apply { typeface = Typeface.SERIF })
+        val words = when {
+            shared -> ChatUi.TOGETHER_WELCOME
+            chat == 0 -> "Send a message while your agent works. Your chat stays here; when Arena finishes a turn, say ‘resume’ there to continue."
+            else -> ChatUi.chatWelcome(chat)
+        }
+        copy.addView(label(words, 14f, c.muted).apply { setPadding(0, dp(7), 0, 0); setLineSpacing(0f, 1.15f) })
+        fun button(text: String, of: Int) = label(text, 14f, c.onAccent, true).apply {
             background = bg(c.accent, 18); gravity = Gravity.CENTER; minHeight = dp(44)
-            setOnClickListener { copyConnection() }
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
+            setOnClickListener { copyPrompt(of) }
+        }
+        if (shared) {
+            // One prompt for each Arena chat, each with its own token, so each agent knows which one it is.
+            for (index in 0 until ChatUi.CHATS) {
+                copy.addView(button("Copy prompt ${index + 1}", index), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
+                copy.addView(label("Paste it in your ${ChatUi.ordinal(index)} Arena chat", 12.5f, c.muted).apply { gravity = Gravity.CENTER; setPadding(0, dp(5), 0, 0) })
+            }
+        } else if (chat != 0) {
+            copy.addView(button("Copy ${ChatUi.chatName(chat)} prompt", chat), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
+        }
         card.addView(copy)
         return card
     }
@@ -903,6 +1009,7 @@ class MainActivity : Activity() {
             // List lines sit closer together than paragraphs.
             val gap = if (previous == null) 0 else if (block is RichText.Item && previous is RichText.Item) 3 else 8
             body.addView(view, LinearLayout.LayoutParams(if (block is RichText.Code) -1 else -2, -2).apply { topMargin = dp(gap) })
+            typed?.add(view to parts.searchable.last())
             previous = block
         }
         return body
@@ -927,6 +1034,11 @@ class MainActivity : Activity() {
             toggle.text = if (open) "Show less" else "Show more"
         }
         setOpen(id in openedReplies)
+        if (typed != null) {
+            // While the reply writes itself out there is nothing to unfold yet, and nothing to fade.
+            show(fade, false); show(toggle, false)
+            typedFold = TypedFold({ fold.folded && body.height > fold.height && fold.height > 0 }) { show(toggle, true); setOpen(id in openedReplies) }
+        }
         toggle.setOnClickListener {
             val open = id !in openedReplies
             if (open) openedReplies += id else openedReplies -= id
@@ -1122,6 +1234,12 @@ class MainActivity : Activity() {
         val avatar = if (agent && !plainReplies) portrait(c.line, 1, null) else null
         if (avatar != null) line.addView(avatar, LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(8) })
         line.addView(bubble, LinearLayout.LayoutParams(if (plain) -1 else -2, -2))
+        // In Together every reply says which agent wrote it.
+        val who = if (agent) m.optInt("agent") else 0
+        val name = if (shared && agent) label(if (who > 0) ChatUi.agentLabel(who) else "Agent", 12f, c.accent, true).apply {
+            setPadding(dp(if (plainReplies) 4 else 36), 0, 0, dp(3))
+        } else null
+        if (name != null) container.addView(name, LinearLayout.LayoutParams(-2, -2))
         container.addView(line, LinearLayout.LayoutParams(-1, -2))
         val offered = if (agent) m.optJSONArray("choices") else null
         val choices = if (offered != null && offered.length() > 0) choiceButtons(id, offered) else null
@@ -1138,7 +1256,7 @@ class MainActivity : Activity() {
         return Row(
             id, agent, time.time, m.optBoolean("urgent"), m.optBoolean("acknowledged"), m.optLong("edited_ms"),
             dayKeyFormat.format(time), dayTextFormat.format(time), style, container, dayLabel, bubble, avatar, footer,
-            plain, choices, parts.searchable, open,
+            plain, choices, parts.searchable, open, who, name,
         )
     }
 
@@ -1147,21 +1265,26 @@ class MainActivity : Activity() {
         val today = dayKeyFormat.format(Date())
         val yesterday = dayKeyFormat.format(Date(System.currentTimeMillis() - 86_400_000L))
         var lastDay = ""
+        var joined = false
         for (i in rows.indices) {
             val r = rows[i]
             val next = rows.getOrNull(i + 1)
+            // The name stands once above what one agent wrote in a row.
+            r.name?.let { show(it, !joined) }
             show(r.dayLabel, r.dayKey != lastDay)
             if (r.dayKey != lastDay) setText(r.dayLabel, when (r.dayKey) { today -> "Today"; yesterday -> "Yesterday"; else -> r.dayText })
             lastDay = r.dayKey
             // A corrected message keeps its own line underneath, where it says so.
-            val grouped = next != null && next.dayKey == r.dayKey && r.editedMs == 0L && ChatUi.groupedWithNext(
-                r.agent, r.timeMs, r.urgent, r.acknowledged, next.agent, next.timeMs, next.urgent, next.acknowledged,
+            val grouped = next != null && next.dayKey == r.dayKey && r.editedMs == 0L && (r.agent || r.readBy == next.readBy) && ChatUi.groupedWithNext(
+                r.agent, r.timeMs, r.urgent, r.acknowledged, next.agent, next.timeMs, next.urgent, next.acknowledged, r.who, next.who,
             )
+            joined = grouped
             show(r.footer, !grouped)
             if (!grouped) {
                 val time = clock.format(Date(r.timeMs))
                 setText(r.footer, when {
                     r.agent -> time
+                    shared -> ChatUi.sentFooterTogether(time, r.urgent, r.editedMs != 0L, r.readBy)
                     else -> ChatUi.sentFooter(time, r.urgent, r.editedMs != 0L, r.acknowledged)
                 })
                 r.footer.setTextColor(if (r.urgent && !r.agent) c.accent else c.muted)
@@ -1188,12 +1311,20 @@ class MainActivity : Activity() {
     private fun render(inbox: Inbox) {
         val data = inbox.messages()
         val count = data.length()
-        // Normal updates only append or change read state. Anything else (old messages trimmed, one edited) rebuilds.
+        // A full chat lets go of its oldest message for each new one. Its row goes; the others stay as they are.
+        if (count > 0 && rows.isNotEmpty()) {
+            val first = data.getJSONObject(0).getLong("id")
+            repeat(rows.indexOfFirst { it.id == first }.coerceAtLeast(0)) { messages.removeView(rows.removeAt(0).container) }
+        }
+        // Normal updates only append or change read state. Anything else (a message edited or taken out) rebuilds.
         val appendOnly = rows.size <= count && rows.indices.all {
             val m = data.getJSONObject(it)
             rows[it].id == m.getLong("id") && rows[it].editedMs == m.optLong("edited_ms")
         }
-        if (!appendOnly) { messages.removeAllViews(); rows.clear(); welcome = null }
+        if (!appendOnly) { messages.removeAllViews(); rows.clear(); welcome = null; typing = null }
+        // Replies that were there when the chat was opened stand as they are. One that arrives writes itself out.
+        val arriving = renderedOnce && appendOnly && searchBar.visibility != View.VISIBLE && typesOut()
+        renderedOnce = true
         lastUserAckMs = 0L
         agentRepliedSince = false
         if (count == 0) {
@@ -1203,13 +1334,21 @@ class MainActivity : Activity() {
         }
         welcome?.let { messages.removeView(it); welcome = null }
         var newReplies = 0
+        val newest = if (arriving) (count - 1 downTo rows.size).firstOrNull { data.getJSONObject(it).getString("from") == "agent" } else null
         for (i in rows.size until count) {
-            val row = buildRow(data.getJSONObject(i))
+            val steps = if (i == newest) ArrayList<Pair<View, TextView>>() else null
+            typed = steps; typedFold = null
+            val row = try { buildRow(data.getJSONObject(i)) } finally { typed = null }
+            if (steps != null) typeOut(row.bubble, steps, typedFold)
             rows.add(row)
             messages.addView(row.container, LinearLayout.LayoutParams(-1, -2))
             if (row.agent) newReplies++
         }
-        for (i in 0 until count) rows[i].acknowledged = data.getJSONObject(i).optBoolean("acknowledged")
+        for (i in 0 until count) {
+            val m = data.getJSONObject(i)
+            rows[i].acknowledged = m.optBoolean("acknowledged")
+            rows[i].readBy = m.optJSONArray("read_by")?.let { list -> (0 until list.length()).map { list.getInt(it) }.sorted() } ?: emptyList()
+        }
         // "Reply on the way" looks at your newest message: when it was read and whether an answer followed.
         for (i in count - 1 downTo 0) {
             val m = data.getJSONObject(i)
@@ -1266,8 +1405,100 @@ class MainActivity : Activity() {
                     LinearLayout.LayoutParams(0, -2, 1f))
                 notice.addView(head)
             }
+            ChatUi.Notice.BATTERY -> {
+                head.addView(picture(R.drawable.character_offline, 14, "Assistant asleep"), LinearLayout.LayoutParams(dp(44), dp(44)))
+                head.addView(words(Battery.CARD_TITLE, Battery.CARD_DETAIL), LinearLayout.LayoutParams(0, -2, 1f))
+                // Closed once, it stays closed. Settings, Keep running still has the row.
+                head.addView(icon(IconDrawable.Kind.CLOSE, c.muted, "Hide this card").apply {
+                    setOnClickListener {
+                        getSharedPreferences("settings", MODE_PRIVATE).edit().putBoolean(Battery.KEY_CARD_HIDDEN, true).apply()
+                        batteryAsk = false
+                        renderNotice(ChatUi.Notice.NONE)
+                    }
+                }, LinearLayout.LayoutParams(dp(40), dp(40)))
+                notice.addView(head)
+                notice.addView(label(Battery.CARD_BUTTON, 14f, c.onAccent, true).apply {
+                    background = bg(c.accent, 18); gravity = Gravity.CENTER; minHeight = dp(40)
+                    // Android asks on its own screen. Where it has none, Settings says what to do.
+                    setOnClickListener {
+                        if (!Battery.ask(this@MainActivity)) startActivity(Intent(this@MainActivity, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_PAGE, SettingsActivity.RUNNING))
+                    }
+                }, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(10), 0, dp(10), dp(10)) })
+            }
             ChatUi.Notice.NONE -> {}
         }
+    }
+
+    /**
+     * Off in Settings, with animations removed in the phone's settings, or while a screen reader explores the
+     * screen by touch, a reply appears all at once.
+     */
+    private fun typesOut(): Boolean = getSharedPreferences("settings", MODE_PRIVATE).getBoolean(ChatUi.KEY_TYPE_OUT, true) &&
+        android.provider.Settings.Global.getFloat(contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f &&
+        !getSystemService(android.view.accessibility.AccessibilityManager::class.java).isTouchExplorationEnabled
+
+    /** Starts a reply writing itself out: its blocks are hidden and come back one after the other, word after word. */
+    private fun typeOut(bubble: View, steps: List<Pair<View, TextView>>, fold: TypedFold?) {
+        finishTyping()
+        val texts = steps.map { it.second.text }
+        val length = texts.sumOf { it.length }
+        if (length < 2) { fold?.end?.invoke(); return }
+        steps.forEach { it.first.visibility = View.GONE; it.second.text = "" }
+        typing = Typing(bubble, steps, texts, ChatUi.typeStep(length), fold)
+        handler.removeCallbacks(typeTick)
+        handler.postDelayed(typeTick, ChatUi.TYPE_TICK_MS)
+    }
+
+    private val typeTick = object : Runnable {
+        override fun run() {
+            val now = typing ?: return
+            // What is written below the fold would be written unseen.
+            if (now.fold?.full?.invoke() == true) { finishTyping(); return }
+            var left = now.step
+            var begun = false
+            while (now.block < now.steps.size && (left > 0 || !begun)) {
+                val (view, words) = now.steps[now.block]
+                val full = now.texts[now.block]
+                view.visibility = View.VISIBLE
+                val next = ChatUi.typeNext(full, now.shown, maxOf(left, 1))
+                left -= next - now.shown
+                begun = true
+                if (next >= full.length) { words.text = full; now.block++; now.shown = 0 } else { words.text = full.subSequence(0, next); now.shown = next }
+            }
+            if (now.block >= now.steps.size) finishTyping() else handler.postDelayed(this, ChatUi.TYPE_TICK_MS)
+        }
+    }
+
+    /** Shows the rest of a reply that is still writing itself out. */
+    private fun finishTyping() {
+        val now = typing ?: return
+        typing = null
+        handler.removeCallbacks(typeTick)
+        for (index in now.block until now.steps.size) {
+            now.steps[index].first.visibility = View.VISIBLE
+            now.steps[index].second.text = now.texts[index]
+        }
+        now.fold?.end?.invoke()
+    }
+
+    /** A tap on a reply that is still writing itself out shows the rest at once. */
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        val now = typing
+        if (now != null && event.actionMasked == MotionEvent.ACTION_DOWN) {
+            val box = Rect()
+            if (now.bubble.getGlobalVisibleRect(box) && box.contains(event.rawX.toInt(), event.rawY.toInt())) finishTyping()
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
+    /** Copies the prompt for a new Arena chat: where the handoff is, what to do, and the address and token of that chat. */
+    private fun copyPrompt(of: Int) {
+        val words = try { Connection.prompt(this, of) } catch (_: Exception) { null }
+        if (words != null) {
+            Connection.put(this, "Blossom Bridge new Arena prompt", words)
+            if (of > 0) ChatService.useSeveralChats(this)
+        }
+        Toast.makeText(this, if (words != null) ChatUi.promptCopied(of) else "Bridge not connected yet", if (words != null) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
     }
 
     /** Copies the address and the token of this chat for pasting into Arena. Neither is shown on screen. */
@@ -1670,12 +1901,13 @@ class MainActivity : Activity() {
         ChatService.chatVisible = true
         ChatService.chatOpened(this, chat)
         offlineSince = 0L
+        batteryAsk = !settings.getBoolean(Battery.KEY_CARD_HIDDEN, false) && Battery.restricted(this)
         handler.post(tick)
     }
     @Deprecated("Back closes the search bar before it leaves the chat")
     override fun onBackPressed() {
-        if (searchBar.visibility == View.VISIBLE) closeSearch() else super.onBackPressed()
+        if (wheel != null) closeWheel() else if (searchBar.visibility == View.VISIBLE) closeSearch() else super.onBackPressed()
     }
-    override fun onPause() { ChatService.chatVisible = false; handler.removeCallbacks(tick); saveDraft(); super.onPause() }
+    override fun onPause() { ChatService.chatVisible = false; handler.removeCallbacks(tick); closeWheel(); finishTyping(); saveDraft(); super.onPause() }
     override fun onDestroy() { openList?.dismiss(); thumbnails.shutdownNow(); super.onDestroy() }
 }

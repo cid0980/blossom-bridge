@@ -13,7 +13,7 @@ import android.widget.Toast
 class NotificationReplyReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         // Each chat has its own notification; the answer goes to the chat that notification was about.
-        val chat = intent.getIntExtra(ChatService.EXTRA_CHAT, 0).coerceIn(0, 1)
+        val chat = intent.getIntExtra(ChatService.EXTRA_CHAT, 0).coerceIn(0, ChatUi.TOGETHER)
         when (intent.action) {
             ChatService.ACTION_MARK_READ -> ChatService.chatOpened(context, chat)
             ChatService.ACTION_REPLY -> {
