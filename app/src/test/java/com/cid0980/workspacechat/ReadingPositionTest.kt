@@ -11,4 +11,11 @@ class ReadingPositionTest {
         assertEquals(0, ReadingPosition.targetIndex(ids, 1L))
         assertEquals(2, ReadingPosition.targetIndex(ids, 99L))
     }
+
+    @Test fun clampsSavedOffsetsAfterRowSizeChanges() {
+        assertEquals(0, ReadingPosition.clampOffset(-4, 20))
+        assertEquals(10, ReadingPosition.clampOffset(10, 20))
+        assertEquals(19, ReadingPosition.clampOffset(50, 20))
+        assertEquals(0, ReadingPosition.clampOffset(5, 0))
+    }
 }

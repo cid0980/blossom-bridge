@@ -154,6 +154,7 @@ class MainActivity : Activity() {
     private var lastRevision = -1L
     private var stickToBottom = true
     private var restoreReadingPosition = false
+    private var readingRestoreScheduled = false
     private var unseenReplies = 0
     private var urgentOn = false
     private var tasksExpanded = false
@@ -716,8 +717,8 @@ class MainActivity : Activity() {
 
     /** Run after the first layout so row coordinates are valid, and preserve the position on later updates. */
     private fun restoreReadingPosition() {
-        if (!restoreReadingPosition || rows.isEmpty()) return
-        restoreReadingPosition = false
+        if (!restoreReadingPosition || readingRestoreScheduled || rows.isEmpty()) return
+        readingRestoreScheduled = true
         val prefs = getSharedPreferences("settings", MODE_PRIVATE)
         val anchor = prefs.getLong(ChatUi.chatKey("reading_anchor", chat), 0L)
         val savedOffset = prefs.getInt(ChatUi.chatKey("reading_offset", chat), 0)
@@ -725,9 +726,11 @@ class MainActivity : Activity() {
         observer.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
             override fun onPreDraw(): Boolean {
                 if (scroll.viewTreeObserver.isAlive) scroll.viewTreeObserver.removeOnPreDrawListener(this)
-                if (rows.isEmpty()) return true
+                readingRestoreScheduled = false
+                if (rows.isEmpty() || isFinishing || isDestroyed) return true
                 val index = ReadingPosition.targetIndex(rows.map { it.id }, anchor)
-                val offset = if (rows[index].id == anchor) savedOffset else 0
+                val offset = if (rows[index].id == anchor) ReadingPosition.clampOffset(savedOffset, rows[index].container.height) else 0
+                restoreReadingPosition = false
                 stickToBottom = false
                 scroll.scrollTo(0, maxOf(0, messages.top + rows[index].container.top + offset))
                 updateJump()

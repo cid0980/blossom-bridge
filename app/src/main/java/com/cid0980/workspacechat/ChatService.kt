@@ -444,7 +444,7 @@ class ChatService : Service() {
             val side = sides[chat]
             val lines = synchronized(side.unseen) { side.unseen.toList() }
             val notification = if (!previews || lines.isEmpty()) {
-                generic.addAction(reply.build()).addAction(markRead.build()).build()
+                generic.setNumber(side.unseenCount).addAction(reply.build()).addAction(markRead.build()).build()
             } else {
                 // In Together every line carries the name of the agent that wrote it.
                 val people = HashMap<Int, Person>()
@@ -460,7 +460,7 @@ class ChatService : Service() {
                 base().setContentTitle(if (shared && !newest.mine) ChatUi.agentName(chat, true, newest.agent) else name)
                     .setContentText(ChatUi.notificationPreview(newest.text))
                     .setStyle(style)
-                    .setNumber(lines.count { !it.mine })
+                    .setNumber(side.unseenCount)
                     .setOnlyAlertOnce(quiet)
                     .addAction(reply.build())
                     .addAction(markRead.build())

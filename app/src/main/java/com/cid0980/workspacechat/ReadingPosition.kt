@@ -8,4 +8,6 @@ internal object ReadingPosition {
         if (exact >= 0) return exact
         return ids.indexOfFirst { it > anchor }.takeIf { it >= 0 } ?: ids.lastIndex
     }
+
+    fun clampOffset(offset: Int, rowHeight: Int): Int = offset.coerceIn(0, (rowHeight - 1).coerceAtLeast(0))
 }
