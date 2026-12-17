@@ -648,7 +648,7 @@ class MainActivityTest {
         inbox.ack(setOf(id))
         shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(1))
         assertNotNull(find(root) { it.contentDescription == waiting })
-        assertTrue(texts(root).any { it.endsWith("Read") })
+        assertTrue(texts(root).any { it.endsWith("Read by agent") })
 
         inbox.add("agent", "Yes, all tests pass.")
         shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(1))
