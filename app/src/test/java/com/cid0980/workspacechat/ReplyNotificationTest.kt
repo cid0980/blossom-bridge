@@ -142,6 +142,25 @@ class ReplyNotificationTest {
     }
 
     @Test
+    fun answeringAnOldNotificationAfterMutingKeepsRepliesUnseen() {
+        val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
+        val key = ChatUi.chatKey(ChatUi.KEY_CHAT_NOTIFICATIONS, 0)
+        app.getSharedPreferences("inbox", Context.MODE_PRIVATE).edit().clear().commit()
+        ChatService.inbox = Inbox(app)
+        try {
+            ChatService.notifyReply(app, "Earlier reply")
+            prefs.edit().putBoolean(key, false).commit()
+            answerFromNotification("My answer")
+            assertEquals("My answer", ChatService.sharedInbox(app).messages().getJSONObject(0).getString("text"))
+            assertNull(shown())
+            assertEquals(1, ChatService.sides[0].unseenCount)
+        } finally {
+            prefs.edit().remove(key).commit()
+            ChatService.chatOpened(app, 0)
+        }
+    }
+
+    @Test
     fun emptyAnswerSendsNothingAndMarkAsReadClearsTheNotification() {
         app.getSharedPreferences("inbox", Context.MODE_PRIVATE).edit().clear().commit()
         ChatService.inbox = Inbox(app)

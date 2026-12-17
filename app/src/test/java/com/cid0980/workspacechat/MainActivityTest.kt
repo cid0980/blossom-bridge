@@ -295,6 +295,7 @@ class MainActivityTest {
         room.add("user", "Hello from the phone")
         room.add("agent", "First line", agent = 2)
         room.add("agent", "Second line", agent = 2)
+        ChatService.sides[0].lastAgentSeenMs = 0L
         ChatService.sides[1].lastAgentSeenMs = System.currentTimeMillis()
         ChatService.sides[1].agentState = "working"
         ChatService.sides[1].agentTasks = listOf(AgentTask("Checking the build", "active"))
@@ -321,7 +322,22 @@ class MainActivityTest {
         text(root, "Mark caught up")!!.performClick()
         assertEquals(second, app.getSharedPreferences("settings", 0).getLong("caught_up_reply", -1L))
         assertNull(text(root, "First new reply"))
-        assertFalse(app.getSharedPreferences("settings", 0).contains(ChatUi.chatKey("caught_up_reply", 1)))
+        assertEquals(0L, app.getSharedPreferences("settings", 0).getLong(ChatUi.chatKey("caught_up_reply", 1), -1L))
+    }
+
+    @Test
+    fun unopenedChatKeepsRepliesArrivingAfterInitialCursorSnapshot() {
+        val app = RuntimeEnvironment.getApplication()
+        val secondChat = ChatService.sharedInbox(app, 1)
+        val old = secondChat.add("agent", "Earlier reply").getLong("id")
+        open() // Initializes all chat baselines, not just the visible chat.
+        val newer = secondChat.add("agent", "New while another chat is open").getLong("id")
+        ChatService.showChat(app, 1)
+        val secondRoot = open()
+        assertNotNull(text(secondRoot, "First new reply"))
+        assertEquals(old, app.getSharedPreferences("settings", 0).getLong(ChatUi.chatKey("caught_up_reply", 1), -1L))
+        text(secondRoot, "Mark caught up")!!.performClick()
+        assertEquals(newer, app.getSharedPreferences("settings", 0).getLong(ChatUi.chatKey("caught_up_reply", 1), -1L))
     }
 
     @Test
@@ -975,7 +991,7 @@ class MainActivityTest {
 
         val root = open()
 
-        assertNotNull(text(root, "No agent is listening right now"))
+        assertNotNull(text(root, "No recent agent contact"))
         assertNull(text(root, "The bridge has a new address"))
     }
 

@@ -22,11 +22,15 @@ class NotificationReplyReceiver : BroadcastReceiver() {
                 if (text.isEmpty()) { ChatService.chatOpened(context, chat); return }
                 try {
                     ChatService.sharedInbox(context, chat).add("user", text)
+                } catch (_: Exception) {
+                    Toast.makeText(context, "Could not save your reply. Open Blossom Bridge to try again.", Toast.LENGTH_LONG).show()
+                    return
+                }
+                // The message is already saved. A display failure must not suggest sending it again.
+                try {
                     ChatService.repliedFromNotification(context, text, chat)
                 } catch (_: Exception) {
-                    // The inbox refused it (full). Say so, and clear the notification so its spinner stops.
-                    Toast.makeText(context, "Could not send your reply. Open Blossom Bridge to try again.", Toast.LENGTH_LONG).show()
-                    ChatService.chatOpened(context, chat)
+                    Toast.makeText(context, "Reply saved. Open Blossom Bridge to see it.", Toast.LENGTH_LONG).show()
                 }
             }
         }

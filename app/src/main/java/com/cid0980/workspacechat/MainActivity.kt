@@ -286,6 +286,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ChatService.loadChat(this)
+        ChatService.initializeReplyCursors(this)
         // A reply notification opens the chat it belongs to. The request is used once, so a later switch is not undone.
         chatAsked(intent)?.let { if (it != ChatService.current) ChatService.showChat(this, it) }
         chat = ChatService.current
@@ -1447,7 +1448,7 @@ class MainActivity : Activity() {
             }
             ChatUi.Notice.AWAY -> {
                 head.addView(picture(R.drawable.character_waiting, 14, "Assistant is away"), LinearLayout.LayoutParams(dp(44), dp(44)))
-                head.addView(words("No agent is listening right now", "Your messages are saved; say resume in Arena."),
+                head.addView(words("No recent agent contact", "Your messages are saved; check Arena if a reply is delayed."),
                     LinearLayout.LayoutParams(0, -2, 1f))
                 notice.addView(head)
             }

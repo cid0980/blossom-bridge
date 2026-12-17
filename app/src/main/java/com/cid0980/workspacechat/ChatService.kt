@@ -206,6 +206,25 @@ class ChatService : Service() {
             }
         }
 
+        /** Snapshot all existing chats together before a restarted bridge accepts new replies. */
+        @Synchronized fun initializeReplyCursors(context: Context) {
+            val prefs = settings(context)
+            val edit = prefs.edit()
+            for (chat in 0..ChatUi.TOGETHER) {
+                val key = ChatUi.chatKey("caught_up_reply", chat)
+                if (!prefs.contains(key)) {
+                    val rows = sharedInbox(context, chat).messages()
+                    var newest = 0L
+                    for (i in 0 until rows.length()) {
+                        val row = rows.getJSONObject(i)
+                        if (row.optString("from") == "agent") newest = maxOf(newest, row.optLong("id"))
+                    }
+                    edit.putLong(key, newest)
+                }
+            }
+            edit.apply()
+        }
+
         /** The token of a chat, or null before the bridge first ran. */
         fun token(context: Context, chat: Int = agentChat): String? = settings(context).getString(ChatUi.chatKey("token", chat), null)
 
@@ -354,18 +373,26 @@ class ChatService : Service() {
                 side.unseen += ReplyLine(text, System.currentTimeMillis(), false, agent)
                 while (side.unseen.size > MAX_NOTIFIED_REPLIES) side.unseen.removeAt(0)
             }
-            val prefs = settings(context)
-            val enabled = prefs.getBoolean(ChatUi.chatKey(ChatUi.KEY_CHAT_NOTIFICATIONS, chat), true)
-            val quietUntil = prefs.getLong(ChatUi.chatKey(ChatUi.KEY_QUIET_UNTIL, chat), 0L)
-            if (enabled && System.currentTimeMillis() >= quietUntil) {
+            if (replyAlertsEnabled(context, chat)) {
                 showReplies(context, choices, quiet = false, chat = chat)
             }
             // Quieting alerts does not discard unseen messages or affect bridge/security notices.
             StatusWidget.refresh(context)
         }
 
+        private fun replyAlertsEnabled(context: Context, chat: Int): Boolean {
+            val prefs = settings(context)
+            return prefs.getBoolean(ChatUi.chatKey(ChatUi.KEY_CHAT_NOTIFICATIONS, chat), true) &&
+                System.currentTimeMillis() >= prefs.getLong(ChatUi.chatKey(ChatUi.KEY_QUIET_UNTIL, chat), 0L)
+        }
+
         /** An answer typed into the notification is added to it, so the conversation there stays whole. */
         fun repliedFromNotification(context: Context, text: String, chat: Int = current) {
+            if (!replyAlertsEnabled(context, chat)) {
+                // An older notification may be answered after alerts are muted. Dismiss it without marking replies read.
+                (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(replyNotification(chat))
+                return
+            }
             val previews = settings(context).getBoolean("notify_preview", true)
             if (!previews) { chatOpened(context, chat); return }
             val side = sides[chat]
@@ -515,6 +542,7 @@ class ChatService : Service() {
         super.onCreate()
         loadChat(this)
         (0..ChatUi.TOGETHER).forEach { sharedInbox(this, it) }
+        initializeReplyCursors(this)
         try {
             val manager = getSystemService(ConnectivityManager::class.java)
                 ?: throw IllegalStateException("Connectivity service unavailable")
