@@ -289,6 +289,23 @@ class ChatUiTest {
     }
 
     @Test
+    fun thePromptForANewChatSaysHowLongToStayAndPutsTheNoteBeforeTheConnection() {
+        val plain = ChatUi.newChatPrompt("https://example.trycloudflare.com", "abc")
+        val paragraphs = plain.split("\n\n")
+        assertEquals(4, paragraphs.size)
+        assertTrue(paragraphs[0].endsWith("https://github.com/cid0980/workspace-live-chat/blob/main/AGENTS.md"))
+        assertTrue(paragraphs[2], paragraphs[2].startsWith("Stay in this turn and keep listening. I may take 10 to 40 minutes to answer."))
+        assertTrue(paragraphs[2], paragraphs[2].contains("each new message starts the 50 minutes again"))
+        assertTrue(paragraphs[2], paragraphs[2].endsWith("Say in the app before you stop listening."))
+        assertEquals("URL: https://example.trycloudflare.com\nToken: abc", paragraphs[3])
+
+        val pending = ChatUi.newChatPrompt("https://example.trycloudflare.com", "abc", ChatUi.NOT_LIVE_NOTE).split("\n\n")
+        assertEquals(5, pending.size)
+        assertEquals(ChatUi.NOT_LIVE_NOTE, pending[3])
+        assertEquals(paragraphs[3], pending[4])
+    }
+
+    @Test
     fun theLineUnderYourMessageSaysEditedAndRead() {
         assertEquals("9:41 AM · Not read yet", ChatUi.sentFooter("9:41 AM", urgent = false, edited = false, read = false))
         assertEquals("9:41 AM · Edited · Not read yet", ChatUi.sentFooter("9:41 AM", urgent = false, edited = true, read = false))

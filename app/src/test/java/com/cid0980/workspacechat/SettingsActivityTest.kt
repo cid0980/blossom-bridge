@@ -288,7 +288,19 @@ class SettingsActivityTest {
         prompt.performClick()
         assertEquals(listOf("Copy prompt for a new Arena chat", "Wait for a connected tunnel, then copy the prompt"), texts(prompt))
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(5))
-        assertEquals(listOf("Copy prompt for a new Arena chat", "Project handoff, current address and token"), texts(prompt))
+        assertEquals(listOf("Copy prompt for a new Arena chat", "Handoff, address, token, and to keep listening"), texts(prompt))
+    }
+
+    @Test
+    fun thePromptForANewChatAsksTheAgentToStayAndCarriesTheConnection() {
+        val root = open(SettingsActivity.CONNECTION)
+
+        rowOf(root, "Copy prompt for a new Arena chat").performClick()
+
+        val copied = clip()
+        assertEquals(ChatUi.newChatPrompt("https://calm-rose-petal-example.trycloudflare.com", "test-token"), copied)
+        assertTrue(copied, copied.contains("keep waiting on /chat/listen until 50 minutes have passed since my last message"))
+        assertTrue(copied, copied.endsWith("URL: https://calm-rose-petal-example.trycloudflare.com\nToken: test-token"))
     }
 
     @Test

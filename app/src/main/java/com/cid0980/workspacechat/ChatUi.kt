@@ -365,6 +365,25 @@ object ChatUi {
      * Goes with a connection that is copied before the address has answered, so the agent on the other side
      * keeps trying for a while instead of reporting a dead tunnel.
      */
+    /** How long an agent is asked to stay after the user's last message. The user may take most of an hour to answer. */
+    const val LISTEN_MINUTES = 50
+
+    /**
+     * What a new Arena chat is told: where the handoff is, what to do, how long to stay, and the connection.
+     * [note] is the line about an address that is a stand-in or not live yet.
+     */
+    fun newChatPrompt(url: String, token: String, note: String = ""): String = listOfNotNull(
+        "Read the Blossom Bridge project handoff first:\nhttps://github.com/cid0980/workspace-live-chat/blob/main/AGENTS.md",
+        "This is my current phone chat connection. Use it to check /health and /chat/unread, read and acknowledge my messages, " +
+            "and reply in the app during this Arena turn. Do not put the token in Git or a URL. " +
+            "If the tunnel is unavailable, tell me rather than claiming delivery.",
+        "Stay in this turn and keep listening. I may take 10 to 40 minutes to answer. After every reply, keep waiting on /chat/listen " +
+            "until $LISTEN_MINUTES minutes have passed since my last message; each new message starts the $LISTEN_MINUTES minutes again. " +
+            "Say in the app before you stop listening.",
+        note.ifBlank { null },
+        "URL: $url\nToken: $token",
+    ).joinToString("\n\n")
+
     const val NOT_LIVE_NOTE = "This address is new and may not answer for several minutes (DNS error or HTTP 530 until then). " +
         "Try /health every 15 seconds for up to 20 minutes before you report it as unavailable."
 

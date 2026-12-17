@@ -515,7 +515,7 @@ class SettingsActivity : Activity() {
 
         section("For your agent")
         copyConnection()
-        copyLine("Copy prompt for a new Arena chat", "Project handoff, current address and token", "Blossom Bridge new Arena prompt",
+        copyLine("Copy prompt for a new Arena chat", "Handoff, address, token, and to keep listening", "Blossom Bridge new Arena prompt",
             "Wait for a connected tunnel, then copy the prompt") {
             val main = ChatService.url
             val token = ChatService.token(this)
@@ -523,18 +523,11 @@ class SettingsActivity : Activity() {
             val standIn = ChatService.secondUrl?.takeIf { main == null || ChatService.addressPending }
             val url = standIn ?: main
             val note = when {
-                standIn != null -> "\n\n" + ChatUi.STAND_IN_NOTE
-                ChatService.addressPending -> "\n\n" + ChatUi.NOT_LIVE_NOTE
+                standIn != null -> ChatUi.STAND_IN_NOTE
+                ChatService.addressPending -> ChatUi.NOT_LIVE_NOTE
                 else -> ""
             }
-            if (url.isNullOrBlank() || token.isNullOrBlank()) null
-            else """Read the Blossom Bridge project handoff first:
-https://github.com/cid0980/workspace-live-chat/blob/main/AGENTS.md
-
-This is my current phone chat connection. Use it to check /health and /chat/unread, read and acknowledge my messages, and reply in the app during this Arena turn. Do not put the token in Git or a URL. If the tunnel is unavailable, tell me rather than claiming delivery.$note
-
-URL: $url
-Token: $token""".trimIndent()
+            if (url.isNullOrBlank() || token.isNullOrBlank()) null else ChatUi.newChatPrompt(url, token, note)
         }
         caption(
             if (bothChats) "These are for $chatName, the chat that is open in the app. Each chat has its own token, so an Arena chat only sees the conversation you gave it."
