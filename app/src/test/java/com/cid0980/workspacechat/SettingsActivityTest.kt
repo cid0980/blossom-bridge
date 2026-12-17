@@ -214,6 +214,18 @@ class SettingsActivityTest {
     }
 
     @Test
+    fun quietTapAfterExpiryStartsANewHour() {
+        val key = ChatUi.chatKey(ChatUi.KEY_QUIET_UNTIL, 0)
+        prefs.edit().putLong(key, System.currentTimeMillis() + 60_000L).commit()
+        val root = open(SettingsActivity.NOTIFICATIONS)
+        val row = rowOf(root, "Chat 1 quiet for one hour")
+        // The page was drawn while quiet, but the period expires before the tap.
+        prefs.edit().putLong(key, System.currentTimeMillis() - 1L).commit()
+        row.performClick()
+        assertTrue(prefs.getLong(key, 0L) > System.currentTimeMillis() + 59 * 60_000L)
+    }
+
+    @Test
     fun switchesFlipInPlace() {
         val root = open(SettingsActivity.NOTIFICATIONS)
         val row = rowOf(root, "Message previews")

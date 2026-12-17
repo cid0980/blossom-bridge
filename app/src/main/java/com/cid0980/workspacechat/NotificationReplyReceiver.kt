@@ -18,7 +18,11 @@ class NotificationReplyReceiver : BroadcastReceiver() {
             ChatService.ACTION_MARK_READ -> ChatService.chatOpened(context, chat)
             ChatService.ACTION_REPLY -> {
                 val text = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(ChatService.KEY_REPLY_TEXT)
-                    ?.toString()?.trim()?.take(2000).orEmpty()
+                    ?.toString()?.trim().orEmpty()
+                if (text.length > 2000) {
+                    Toast.makeText(context, "Reply not sent. Shorten it to 2,000 characters or split it in chat.", Toast.LENGTH_LONG).show()
+                    return
+                }
                 if (text.isEmpty()) { ChatService.chatOpened(context, chat); return }
                 try {
                     ChatService.sharedInbox(context, chat).add("user", text)

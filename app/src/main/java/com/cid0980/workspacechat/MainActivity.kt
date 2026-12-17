@@ -153,6 +153,7 @@ class MainActivity : Activity() {
     private var lastDotColor = 0
     private var lastRevision = -1L
     private var stickToBottom = true
+    private var restoreReadingPosition = false
     private var unseenReplies = 0
     private var urgentOn = false
     private var tasksExpanded = false
@@ -290,6 +291,9 @@ class MainActivity : Activity() {
         // A reply notification opens the chat it belongs to. The request is used once, so a later switch is not undone.
         chatAsked(intent)?.let { if (it != ChatService.current) ChatService.showChat(this, it) }
         chat = ChatService.current
+        restoreReadingPosition = getSharedPreferences("settings", MODE_PRIVATE)
+            .getLong(ChatUi.chatKey("reading_anchor", chat), 0L) > 0L
+        if (restoreReadingPosition) stickToBottom = false
         tasksExpanded = getSharedPreferences("settings", MODE_PRIVATE).getBoolean("steps_open", false)
         window.navigationBarColor = c.canvasEnd
         val root = col().apply {
@@ -317,20 +321,20 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER; background = bg(c.surface, 16, true); elevation = dp(3).toFloat()
             visibility = View.GONE
             addView(label("First new reply", 12.5f, c.accent, true).apply {
-                setPadding(dp(14), dp(10), dp(14), dp(10)); minHeight = dp(44)
+                setPadding(dp(14), dp(10), dp(14), dp(10)); minHeight = dp(48); gravity = Gravity.CENTER
                 setOnClickListener { if (firstNewReply != 0L) jumpTo(firstNewReply) }
-            })
+            }, LinearLayout.LayoutParams(0, -2, 1f))
             addView(label("Mark caught up", 12.5f, c.muted, true).apply {
-                setPadding(dp(14), dp(10), dp(14), dp(10)); minHeight = dp(44)
+                setPadding(dp(14), dp(10), dp(14), dp(10)); minHeight = dp(48); gravity = Gravity.CENTER
                 setOnClickListener {
                     getSharedPreferences("settings", MODE_PRIVATE).edit()
                         .putLong(ChatUi.chatKey("caught_up_reply", chat), newestReply).apply()
                     firstNewReply = 0L; show(unreadNav, false)
                     Toast.makeText(this@MainActivity, "Marked caught up", Toast.LENGTH_SHORT).show()
                 }
-            })
+            }, LinearLayout.LayoutParams(0, -2, 1f))
         }
-        root.addView(unreadNav, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL })
+        root.addView(unreadNav, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), 0, dp(12), 0) })
         root.addView(chatArea, LinearLayout.LayoutParams(-1, 0, 1f))
         // Follow the newest message when content grows or the keyboard resizes the list,
         // unless the reader has scrolled away to read older messages.
@@ -391,6 +395,7 @@ class MainActivity : Activity() {
     internal fun switchChat(to: Int) {
         if (to == chat || isDestroyed) return
         saveDraft()
+        saveReadingPosition()
         ChatService.showChat(this, to)
         recreate()
     }
@@ -692,6 +697,45 @@ class MainActivity : Activity() {
             quoteClose.contentDescription = "Cancel the reply"
         }
     }
+    /** Remember the first visible message, not the agent's read/ack state. */
+    private fun saveReadingPosition() {
+        if (!::scroll.isInitialized || restoreReadingPosition || rows.isEmpty() || scroll.height == 0) return
+        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+        val anchorKey = ChatUi.chatKey("reading_anchor", chat)
+        val offsetKey = ChatUi.chatKey("reading_offset", chat)
+        val edit = prefs.edit()
+        if (stickToBottom) {
+            edit.remove(anchorKey).remove(offsetKey)
+        } else {
+            val top = scroll.scrollY - messages.top
+            val row = rows.firstOrNull { it.container.bottom > top } ?: rows.last()
+            edit.putLong(anchorKey, row.id).putInt(offsetKey, top - row.container.top)
+        }
+        edit.apply()
+    }
+
+    /** Run after the first layout so row coordinates are valid, and preserve the position on later updates. */
+    private fun restoreReadingPosition() {
+        if (!restoreReadingPosition || rows.isEmpty()) return
+        restoreReadingPosition = false
+        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+        val anchor = prefs.getLong(ChatUi.chatKey("reading_anchor", chat), 0L)
+        val savedOffset = prefs.getInt(ChatUi.chatKey("reading_offset", chat), 0)
+        val observer = scroll.viewTreeObserver
+        observer.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (scroll.viewTreeObserver.isAlive) scroll.viewTreeObserver.removeOnPreDrawListener(this)
+                if (rows.isEmpty()) return true
+                val index = ReadingPosition.targetIndex(rows.map { it.id }, anchor)
+                val offset = if (rows[index].id == anchor) savedOffset else 0
+                stickToBottom = false
+                scroll.scrollTo(0, maxOf(0, messages.top + rows[index].container.top + offset))
+                updateJump()
+                return true
+            }
+        })
+    }
+
     private fun scrollToEnd() = scroll.scrollTo(0, content.bottom)
     /** "Jump to latest": the chat glides down instead of snapping. */
     private fun glideToEnd() {
@@ -1374,6 +1418,12 @@ class MainActivity : Activity() {
         lastUserAckMs = 0L
         agentRepliedSince = false
         if (count == 0) {
+            if (restoreReadingPosition) {
+                restoreReadingPosition = false
+                stickToBottom = true
+                prefs.edit().remove(ChatUi.chatKey("reading_anchor", chat))
+                    .remove(ChatUi.chatKey("reading_offset", chat)).apply()
+            }
             if (welcome == null) welcome = buildWelcome().also { messages.addView(it) }
             updateJump()
             return
@@ -1403,6 +1453,7 @@ class MainActivity : Activity() {
             break
         }
         refreshRows()
+        restoreReadingPosition()
         if (!stickToBottom) unseenReplies += newReplies
         updateJump()
         if (searchBar.visibility == View.VISIBLE) runSearch(keepPlace = true)
@@ -1761,7 +1812,7 @@ class MainActivity : Activity() {
         val active = presences.count { it == ChatUi.Presence.WORKING || it == ChatUi.Presence.LISTENING }
         val expanded = tasksExpanded && !compact
         val panel = col().apply { background = bg(c.surface, 18, true); elevation = dp(2).toFloat() }
-        val head = row().apply { setPadding(dp(14), dp(10), dp(10), dp(10)) }
+        val head = row().apply { setPadding(dp(14), dp(10), dp(10), dp(10)); minimumHeight = dp(48) }
         head.addView(label("Agents · $active active", 14f, c.ink, true), LinearLayout.LayoutParams(0, -2, 1f))
         head.addView(icon(IconDrawable.Kind.DOWN, c.muted, if (expanded) "Hide agent progress" else "Show agent progress").apply {
             rotation = if (expanded) 180f else 0f
@@ -2013,6 +2064,6 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         if (wheel != null) closeWheel() else if (searchBar.visibility == View.VISIBLE) closeSearch() else super.onBackPressed()
     }
-    override fun onPause() { ChatService.chatVisible = false; handler.removeCallbacks(tick); closeWheel(); finishTyping(); saveDraft(); super.onPause() }
+    override fun onPause() { ChatService.chatVisible = false; handler.removeCallbacks(tick); closeWheel(); finishTyping(); saveDraft(); saveReadingPosition(); super.onPause() }
     override fun onDestroy() { openList?.dismiss(); thumbnails.shutdownNow(); super.onDestroy() }
 }

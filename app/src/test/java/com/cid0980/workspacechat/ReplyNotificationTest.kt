@@ -69,22 +69,38 @@ class ReplyNotificationTest {
         val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
         val key = ChatUi.chatKey(ChatUi.KEY_QUIET_UNTIL, 0)
         val enabledKey = ChatUi.chatKey(ChatUi.KEY_CHAT_NOTIFICATIONS, 0)
-        prefs.edit().putLong(key, System.currentTimeMillis() + 60_000L).commit()
+        val otherEnabledKey = ChatUi.chatKey(ChatUi.KEY_CHAT_NOTIFICATIONS, 1)
+        val otherQuietKey = ChatUi.chatKey(ChatUi.KEY_QUIET_UNTIL, 1)
+        prefs.edit().putLong(key, System.currentTimeMillis() + 60_000L)
+            .putBoolean(otherEnabledKey, true).putLong(otherQuietKey, 0L).commit()
         try {
             ChatService.notifyReply(app, "Quiet reply", chat = 0)
             assertNull(shown())
             assertEquals(1, ChatService.sides[0].unseenCount)
+            ChatService.chatOpened(app, 1)
+            ChatService.notifyReply(app, "Other chat alerts", chat = 1)
+            assertEquals("Other chat alerts", shadowOf(manager).getNotification(ChatService.REPLY_NOTIFICATION_2)!!.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+            ChatService.chatOpened(app, 1)
             prefs.edit().putLong(key, 0L).commit()
             ChatService.notifyReply(app, "Alert after quiet", chat = 0)
             assertEquals(2, shown()!!.number)
+            val lines = shown()!!.extras.getParcelableArray(Notification.EXTRA_MESSAGES)!!
+            assertEquals(1, lines.size)
+            assertEquals("Alert after quiet", (lines[0] as Bundle).getCharSequence("text").toString())
             ChatService.chatOpened(app, 0)
             prefs.edit().putBoolean(enabledKey, false).commit()
             ChatService.notifyReply(app, "Disabled", chat = 0)
             assertNull(shown())
             assertEquals(1, ChatService.sides[0].unseenCount)
+            prefs.edit().putBoolean(enabledKey, true).commit()
+            ChatService.notifyReply(app, "Enabled again", chat = 0)
+            val enabledLines = shown()!!.extras.getParcelableArray(Notification.EXTRA_MESSAGES)!!
+            assertEquals(1, enabledLines.size)
+            assertEquals("Enabled again", (enabledLines[0] as Bundle).getCharSequence("text").toString())
         } finally {
-            prefs.edit().remove(key).remove(enabledKey).commit()
+            prefs.edit().remove(key).remove(enabledKey).remove(otherEnabledKey).remove(otherQuietKey).commit()
             ChatService.chatOpened(app, 0)
+            ChatService.chatOpened(app, 1)
         }
     }
 
@@ -173,5 +189,17 @@ class ReplyNotificationTest {
         NotificationReplyReceiver().onReceive(app, Intent(app, NotificationReplyReceiver::class.java).setAction(ChatService.ACTION_MARK_READ))
         assertNull(shown())
         assertEquals(0, ChatService.unseenReplyCount)
+    }
+
+    @Test
+    fun oversizedReplyIsNotSilentlyCutOrMarkedRead() {
+        app.getSharedPreferences("inbox", Context.MODE_PRIVATE).edit().clear().commit()
+        ChatService.inbox = Inbox(app)
+        ChatService.notifyReply(app, "Question")
+        answerFromNotification("x".repeat(2001))
+        assertEquals(0, ChatService.sharedInbox(app).messages().length())
+        assertEquals(1, ChatService.sides[0].unseenCount)
+        answerFromNotification("x".repeat(2000))
+        assertEquals(2000, ChatService.sharedInbox(app).messages().getJSONObject(0).getString("text").length)
     }
 }

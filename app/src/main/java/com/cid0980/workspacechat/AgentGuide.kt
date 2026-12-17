@@ -36,7 +36,7 @@ internal object AgentGuide {
         """,
         """
         NOTIFICATIONS
-        - Every reply, picture and question you send reaches the phone as a notification when the chat is not on screen, with your answer buttons in it, and the user can answer from there. So write when you have a result or need the user, and send no filler: each message makes the phone ring.
+        - Replies, pictures and questions can notify the phone when the chat is not on screen, subject to the chat's alert and quiet settings and Android notification permission. Answer buttons can appear there. Write when you have a result or need the user; avoid filler.
         """,
         """
         THE TASK CARD

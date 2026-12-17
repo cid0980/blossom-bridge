@@ -368,12 +368,16 @@ class ChatService : Service() {
         fun notifyReply(context: Context, text: String, choices: List<String> = emptyList(), chat: Int = current, agent: Int = 0) {
             if (chatVisible && chat == current) return
             val side = sides[chat]
+            val alert = replyAlertsEnabled(context, chat)
             synchronized(side.unseen) {
                 side.unseenCount++
-                side.unseen += ReplyLine(text, System.currentTimeMillis(), false, agent)
-                while (side.unseen.size > MAX_NOTIFIED_REPLIES) side.unseen.removeAt(0)
+                // Quiet replies remain unread but must not reappear later in an alert preview.
+                if (alert) {
+                    side.unseen += ReplyLine(text, System.currentTimeMillis(), false, agent)
+                    while (side.unseen.size > MAX_NOTIFIED_REPLIES) side.unseen.removeAt(0)
+                }
             }
-            if (replyAlertsEnabled(context, chat)) {
+            if (alert) {
                 showReplies(context, choices, quiet = false, chat = chat)
             }
             // Quieting alerts does not discard unseen messages or affect bridge/security notices.

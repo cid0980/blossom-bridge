@@ -304,7 +304,8 @@ class MainActivityTest {
         assertEquals(2, texts(root).count { it == "Agent 2" })
         val progress = described(root, "Agents: 1 active. Show progress")
         assertNotNull(progress)
-        progress!!.performClick()
+        assertTrue(progress!!.minimumHeight >= (root.resources.displayMetrics.density * 48 + .5f).toInt())
+        progress.performClick()
         assertNotNull(find(root) { it is TextView && it.text.toString().startsWith("Agent 2 · Working · Checking the build · last seen") })
     }
 
@@ -316,6 +317,9 @@ class MainActivityTest {
         val second = inbox.add("agent", "A newer reply").getLong("id")
         val root = open()
         assertNotNull(text(root, "First new reply"))
+        val touchTarget = (root.resources.displayMetrics.density * 48 + .5f).toInt()
+        assertTrue(text(root, "First new reply")!!.minHeight >= touchTarget)
+        assertTrue(text(root, "Mark caught up")!!.minHeight >= touchTarget)
         assertEquals(first, app.getSharedPreferences("settings", 0).getLong("caught_up_reply", -1L))
         text(root, "First new reply")!!.performClick()
         assertEquals(first, app.getSharedPreferences("settings", 0).getLong("caught_up_reply", -1L))

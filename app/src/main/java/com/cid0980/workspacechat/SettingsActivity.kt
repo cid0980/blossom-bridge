@@ -504,7 +504,9 @@ class SettingsActivity : Activity() {
             val until = prefs.getLong(key, 0L)
             val quiet = until > System.currentTimeMillis()
             line("$name quiet for one hour", if (quiet) "Quiet is on; tap to end it" else "Tap to pause reply alerts for one hour", null) {
-                prefs.edit().putLong(key, if (quiet) 0L else System.currentTimeMillis() + 60 * 60_000L).apply()
+                val now = System.currentTimeMillis()
+                val stillQuiet = prefs.getLong(key, 0L) > now
+                prefs.edit().putLong(key, if (stillQuiet) 0L else now + 60 * 60_000L).apply()
                 show()
             }
         }
