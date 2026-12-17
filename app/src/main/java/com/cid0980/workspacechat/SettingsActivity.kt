@@ -23,9 +23,7 @@ import androidx.core.content.FileProvider
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
-import java.security.SecureRandom
 import java.util.Locale
-import android.util.Base64
 
 /**
  * Settings in the Blossom look. The first page is a grid of categories and each one opens a page of its own.
@@ -61,6 +59,9 @@ class SettingsActivity : Activity() {
     private var question: View? = null
     private var questionRow: Line? = null
     private var checking = false
+    private var secondRow: Line? = null
+    private var guardDetail: TextView? = null
+    private var shownLocked = false
 
     /** One row: its box, both text lines, and the slot at the right edge. */
     private class Line(val box: LinearLayout, val title: TextView, val detail: TextView, val end: FrameLayout) {
@@ -84,6 +85,10 @@ class SettingsActivity : Activity() {
         const val UPDATES = "updates"
         const val ABOUT = "about"
         const val DIAGNOSTICS = "diagnostics"
+        const val ACTIVITY = "activity"
+        /** A question the Connection page opens by itself, when a notification led here to ask it. */
+        const val EXTRA_ASK = "ask"
+        const val ASK_ROTATE = "rotate"
         private const val COPIED_MS = 1800L
         private const val SAID_MS = 4000L
         /** Title of a row, or colour of a button, that takes something away. */
@@ -92,7 +97,7 @@ class SettingsActivity : Activity() {
         private val TITLES = mapOf(
             HOME to "Settings", APPEARANCE to "Appearance", NOTIFICATIONS to "Notifications", CONNECTION to "Connection",
             RUNNING to "Keep running", FILES to "Files", ATTACHMENTS to "Attachments", UPDATES to "Updates", ABOUT to "About",
-            DIAGNOSTICS to "Diagnostics",
+            DIAGNOSTICS to "Diagnostics", ACTIVITY to "Activity",
         )
     }
 
@@ -274,13 +279,23 @@ class SettingsActivity : Activity() {
         val state = ChatService.state
         val check = ChatService.addressCheck
         val pending = url != null && ChatService.addressPending
-        // The row that starts or stops the bridge says which of the two it does.
-        if (page == CONNECTION && (state != "Stopped") != shownRunning) { show(); return }
-        val key = "$url|$state|$check|$pending"
+        val second = ChatService.secondUrl
+        val secondWords = ChatUi.secondWords(state != "Stopped", second, url != null && !pending, ChatService.secondState)
+        val now = System.currentTimeMillis()
+        val guard = ChatService.guard
+        val locked = guard.locked(now)
+        // The row that starts or stops the bridge says which of the two it does, and the lock row which lock there is.
+        if (page == CONNECTION && ((state != "Stopped") != shownRunning || locked != shownLocked)) { show(); return }
+        val key = "$url|$state|$check|$pending|$second|$secondWords|${guard.total}|$locked"
         if (key == statusKey) return
         statusKey = key
         checkDetail?.text = if (state == "Stopped") "The bridge is stopped" else check
+        secondRow?.let { it.rest = secondWords; it.detail.text = secondWords; it.detail.setTextColor(muted) }
+        guardDetail?.text = ChatUi.guardWords(guard.total, guard.lastWrongMs, guard.lockedUntil, now)
+        // While the main address does not answer, a live second route is the address to use.
+        val standIn = second != null && (url == null || pending)
         val (word, color) = when {
+            standIn -> "Stand-in live" to palette.online
             pending -> "Not live yet" to palette.away
             url != null -> "Connected" to palette.online
             state == "Stopped" -> "Stopped" to muted
@@ -290,7 +305,8 @@ class SettingsActivity : Activity() {
         statusDot?.background = glow(color)
         statusBadge?.background = fill(tint(color, 36), 12)
         // A long address is cut in the middle, so its start and its end stay readable on one line.
-        statusDetail?.apply { text = url ?: state; ellipsize = if (url != null) TextUtils.TruncateAt.MIDDLE else TextUtils.TruncateAt.END }
+        val address = if (standIn) second else url
+        statusDetail?.apply { text = address ?: state; ellipsize = if (address != null) TextUtils.TruncateAt.MIDDLE else TextUtils.TruncateAt.END }
     }
 
     private fun show() {
@@ -298,6 +314,7 @@ class SettingsActivity : Activity() {
         handler.removeCallbacksAndMessages(null)
         question = null; questionRow = null
         statusBadge = null; statusWord = null; statusDot = null; statusDetail = null; checkDetail = null; statusKey = ""
+        secondRow = null; guardDetail = null
         window.statusBarColor=bg;window.navigationBarColor=bg
         window.decorView.systemUiVisibility=if(dark)0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         val list=ScrollView(this).apply { setBackgroundColor(bg) }
@@ -320,6 +337,7 @@ class SettingsActivity : Activity() {
             UPDATES -> updates()
             ABOUT -> about()
             DIAGNOSTICS -> diagnostics()
+            ACTIVITY -> activity()
             else -> home()
         }
         if (keepScroll > 0) list.post { list.scrollTo(0, keepScroll) }
@@ -338,13 +356,14 @@ class SettingsActivity : Activity() {
         statusBadge = badge; statusDot = dot; statusWord = word; statusDetail = status.detail; statusKey = ""
     }
 
-    private fun copyConnection() = copyLine("Copy connection details", "The HTTPS address and the token together", "Blossom Bridge connection",
-        "The bridge is not connected yet") {
-        val url=ChatService.url
-        val token=prefs.getString("token",null)
-        if(url==null || token==null) null
-        else (if (ChatService.addressPending) ChatUi.NOT_LIVE_NOTE + "\n" else "") + "URL: $url\nToken: $token"
-    }
+    /** With both chats in use, the rows that hand out a token say which chat's token it is: the one open in the app. */
+    private val bothChats get() = ChatService.bothChatsInUse(this)
+    private val chatName get() = ChatUi.chatName(ChatService.current)
+
+    private fun copyConnection() = copyLine(
+        "Copy connection details", if (bothChats) "The address and the token of $chatName" else "The HTTPS address and the token together",
+        "Blossom Bridge connection", "The bridge is not connected yet",
+    ) { Connection.current(this) }
 
     private fun home() {
         column.addView(ImageView(this).apply {
@@ -366,6 +385,7 @@ class SettingsActivity : Activity() {
         val store = AttachmentStore(this)
         val saved = store.listSaved().size
         val version = packageManager.getPackageInfo(packageName, 0)
+        val lastActivity = ActivityLog.shared(this).list().firstOrNull()
         val tiles = listOf(
             Tile(APPEARANCE, if (dark) IconDrawable.Kind.MOON else IconDrawable.Kind.SUN, "Appearance",
                 (if (dark) "Dark" else "Light") + (if (bubbles) " · replies in bubbles" else " · plain replies")),
@@ -382,12 +402,16 @@ class SettingsActivity : Activity() {
             }),
             Tile(ATTACHMENTS, IconDrawable.Kind.FILE, "Attachments",
                 if (saved == 0) "None saved" else "$saved ${if (saved == 1) "file" else "files"} · ${formatBytes(store.storageUsageBytes())}"),
+            Tile(ACTIVITY, IconDrawable.Kind.CLOCK, "Activity",
+                lastActivity?.let { "Last: ${ChatUi.clock(it.timeMs, System.currentTimeMillis())}" } ?: "Nothing opened yet"),
             Tile(UPDATES, IconDrawable.Kind.UPDATE, "Updates", "Version ${version.versionName}"),
             Tile(ABOUT, IconDrawable.Kind.INFO, "About", "What this app can reach"),
         )
         for (pair in tiles.chunked(2)) {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             pair.forEachIndexed { i, tile -> row.addView(tileView(tile), LinearLayout.LayoutParams(0, -1, 1f).apply { if (i > 0) marginStart = dp(10) }) }
+            // A last tile without a neighbour keeps the width of the others.
+            if (pair.size == 1) row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f).apply { marginStart = dp(10) })
             column.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         }
     }
@@ -416,6 +440,29 @@ class SettingsActivity : Activity() {
             if (it) "Replies sit in bubbles beside the portrait" else "Replies are plain text on the page"
         })
         caption("Blossom pink in light mode, deep plum in dark mode. Your own messages always sit in a bubble.")
+
+        section("Text size")
+        // The sample is a line of the chat at the chosen size; it changes with the choice.
+        val sample = text("This is how a message in the chat looks.", 15.5f, ink).apply {
+            typeface = Typeface.SERIF; setLineSpacing(0f, 1.2f); setPadding(dp(16), dp(14), dp(16), dp(14))
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        group!!.addView(sample)
+        val sizes = ArrayList<Pair<String, Line>>()
+        fun mark() {
+            val chosen = prefs.getString(ChatUi.KEY_TEXT_SIZE, "normal")
+            sample.textSize = 15.5f * ChatUi.textScale(chosen)
+            for ((value, row) in sizes) {
+                row.end.removeAllViews()
+                if (value == chosen) row.end.addView(glyph(IconDrawable.Kind.CHECK, palette.accent))
+                row.box.stateDescription = if (value == chosen) "Selected" else "Not selected"
+            }
+        }
+        for ((value, label) in ChatUi.TEXT_SIZES) {
+            sizes += value to line(label, "", null) { prefs.edit().putString(ChatUi.KEY_TEXT_SIZE, value).apply(); mark() }
+        }
+        mark()
+        caption("For the messages in the chat. Everything else follows the font size of the phone.")
     }
 
     private fun notifications() {
@@ -435,24 +482,73 @@ class SettingsActivity : Activity() {
         statusRow(null)
         // The bridge asks for its own address once a minute; this row says what came back.
         checkDetail = line("Address check", "…", null, null).detail
+        if (prefs.getBoolean(SecondRoute.KEY, false)) {
+            // The stand-in address while Cloudflare has not published the main one. A tap copies the connection that works now.
+            lateinit var route: Line
+            route = line("Second route", "…", glyph(IconDrawable.Kind.COPY, muted)) {
+                val words = Connection.current(this)
+                if (ChatService.secondUrl == null || words == null) { say(route, "Not open, so there is nothing to copy"); return@line }
+                val clip = ClipData.newPlainText("Blossom Bridge connection", words)
+                clip.description.extras = android.os.PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+                (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(clip)
+                say(route, "Copied · clear the clipboard after pasting", COPIED_MS)
+            }
+            secondRow = route
+        }
+        shownLocked = ChatService.guard.locked(System.currentTimeMillis())
+        if (shownLocked) {
+            lateinit var lock: Line
+            lock = open("Wrong tokens", "…") {
+                ask(lock, "Requests with the right token are answered again at once. If the wrong tokens did not come from your agent, rotate the token instead: that ends the lock too.",
+                    confirm = "End the lock", cancel = "Keep it") {
+                    ChatService.guard.unlock()
+                    (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).cancel(ChatService.LOCK_NOTIFICATION)
+                    show()
+                }
+            }
+            lock.title.setTextColor(CORAL)
+            guardDetail = lock.detail
+        } else {
+            guardDetail = line("Wrong tokens", "…", null, null).detail
+        }
         refreshStatus()
 
         section("For your agent")
         copyConnection()
         copyLine("Copy prompt for a new Arena chat", "Project handoff, current address and token", "Blossom Bridge new Arena prompt",
             "Wait for a connected tunnel, then copy the prompt") {
-            val url = ChatService.url
-            val token = prefs.getString("token", null)
+            val main = ChatService.url
+            val token = ChatService.token(this)
+            // While the main address does not answer, a live second route is the one that works.
+            val standIn = ChatService.secondUrl?.takeIf { main == null || ChatService.addressPending }
+            val url = standIn ?: main
+            val note = when {
+                standIn != null -> "\n\n" + ChatUi.STAND_IN_NOTE
+                ChatService.addressPending -> "\n\n" + ChatUi.NOT_LIVE_NOTE
+                else -> ""
+            }
             if (url.isNullOrBlank() || token.isNullOrBlank()) null
             else """Read the Blossom Bridge project handoff first:
 https://github.com/cid0980/workspace-live-chat/blob/main/AGENTS.md
 
-This is my current phone chat connection. Use it to check /health and /chat/unread, read and acknowledge my messages, and reply in the app during this Arena turn. Do not put the token in Git or a URL. If the tunnel is unavailable, tell me rather than claiming delivery.${if (ChatService.addressPending) "\n\n" + ChatUi.NOT_LIVE_NOTE else ""}
+This is my current phone chat connection. Use it to check /health and /chat/unread, read and acknowledge my messages, and reply in the app during this Arena turn. Do not put the token in Git or a URL. If the tunnel is unavailable, tell me rather than claiming delivery.$note
 
 URL: $url
 Token: $token""".trimIndent()
         }
-        caption("Your phone hosts this bridge. Share these details only with an agent you trust.")
+        caption(
+            if (bothChats) "These are for $chatName, the chat that is open in the app. Each chat has its own token, so an Arena chat only sees the conversation you gave it."
+            else "Your phone hosts this bridge. Share these details only with an agent you trust.",
+        )
+
+        section("While the address is not live")
+        toggle("Second route", SecondRoute.KEY, false, {
+            if (it) "Opens a stand-in address through localhost.run" else "Off"
+        }, confirm = { row, allow ->
+            ask(row, "While Cloudflare has not published a new address, the bridge then opens a second tunnel through localhost.run, a free service of another company. For as long as you use that stand-in address, your messages and the token pass through that company's servers and it can read them. It closes a few minutes after the Cloudflare address is live.",
+                confirm = "Turn on") { allow() }
+        }, changed = { show() })
+        caption("Off until you switch it on. The stand-in address asks for your token, like the main one.")
 
         section("Bridge")
         if (shownRunning) {
@@ -472,12 +568,13 @@ Token: $token""".trimIndent()
             }
         }
         lateinit var rotate: Line
-        rotate = open("Rotate access token", "Replaces the token without restarting the tunnel") {
-            ask(rotate, "The old token stops working at once. The address stays the same; give the new token to your agent privately.",
+        rotate = open("Rotate access token", if (bothChats) "Replaces the token of $chatName without restarting the tunnel" else "Replaces the token without restarting the tunnel") {
+            ask(rotate, (if (bothChats) "The old token of $chatName stops working at once." else "The old token stops working at once.") +
+                " The address stays the same; give the new token to your agent privately.",
                 confirm = "Rotate", danger = true) {
-                val key=ByteArray(32).also { SecureRandom().nextBytes(it) }
-                val value=Base64.encodeToString(key,Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
-                if (!prefs.edit().putString("token",value).commit()) {
+                val before = ChatService.token(this)
+                val value = runCatching { ChatService.rotateToken(this) }.getOrNull()
+                if (value == null || ChatService.token(this) != value || value == before) {
                     say(rotate, "Could not save the new token; the old token is still active")
                     return@ask
                 }
@@ -490,6 +587,11 @@ Token: $token""".trimIndent()
             }
         }
         caption("A restarted bridge gets a new address. A rotated token keeps the address.")
+        // The warning about wrong tokens leads here with the question already open; rotating still needs the tap.
+        if (intent.getStringExtra(EXTRA_ASK) == ASK_ROTATE) {
+            intent.removeExtra(EXTRA_ASK)
+            rotate.box.post { if (questionRow !== rotate) rotate.box.performClick() }
+        }
     }
 
     private fun running() {
@@ -503,14 +605,29 @@ Token: $token""".trimIndent()
             else "Restricted: Android may pause the bridge while the phone rests") { askAndroidForBattery() }
         caption("With both, the bridge keeps answering while the phone rests in your pocket.")
 
+        section("After a restart")
+        toggle("Start after a restart", BootReceiver.KEY, true, {
+            if (it) "The bridge comes back by itself" else "The bridge stays off until you open the app"
+        })
+        caption("After the phone was switched off, or the app was updated. Only a bridge that was on comes back; one you stopped stays stopped.")
+
         section("If something is wrong")
         open("Cloudflare diagnostics", "Phone-side diagnosis and recent tunnel logs") { go(DIAGNOSTICS) }
     }
 
     private fun diagnostics() {
-        val report = TunnelDiagnosticReport.build(ChatService.state, ChatService.url, ChatService.tunnelDiagnostics, ChatService.addressCheck)
+        val now = System.currentTimeMillis()
+        val addresses = ChatService.addressHistory(this).list()
+        val report = TunnelDiagnosticReport.build(
+            ChatService.state, ChatService.url, ChatService.tunnelDiagnostics, ChatService.addressCheck, AddressHistory.lines(addresses, now),
+        )
         section()
         copyLine("Copy report", "Has the current address, never your token", "Blossom Bridge diagnostics", "", secret = false) { report }
+        if (addresses.isNotEmpty()) {
+            section("Your last addresses")
+            addresses.forEach { line(AddressHistory.title(it, now), AddressHistory.detail(it, now), null, null) }
+            caption("When each address started, how long Cloudflare took to publish it and why it ended. Kept on this phone only.")
+        }
         section()
         group!!.addView(text(report, 12.5f, ink).apply {
             setLineSpacing(0f, 1.2f); setPadding(dp(16), dp(14), dp(16), dp(14)); setTextIsSelectable(true)
@@ -584,6 +701,39 @@ Token: $token""".trimIndent()
         lateinit var check: Line
         check = open("Check for update", "Android asks before anything is installed") { checkUpdate(check) }
         caption("Downloads the signed release from GitHub. You confirm the installation on this phone.")
+
+        section()
+        toggle("Tell me when an update is ready", UpdateNotice.KEY, false, {
+            if (it) "Asks GitHub once a day while the bridge is on" else "Off"
+        })
+        caption("A quiet notification, nothing more: it downloads nothing and installs nothing. Installing still needs your tap here.")
+    }
+
+    /** What the agent did with files, newest first. The list is only ever read here, and only cleared here. */
+    private fun activity() {
+        val log = ActivityLog.shared(this)
+        val entries = log.list()
+        if (entries.isEmpty()) {
+            column.addView(text("Nothing yet", 15f, muted).apply { gravity = Gravity.CENTER; setPadding(0, dp(48), 0, dp(8)) })
+            caption("Every file your agent opens, every folder it lists and every delete request is written here, with the time. Kept on this phone only; your agent cannot read this list or clear it.")
+            return
+        }
+        section()
+        lateinit var clear: Line
+        clear = line("Clear the list", "${entries.size} ${if (entries.size == 1) "entry" else "entries"}", glyph(IconDrawable.Kind.CLOSE, muted)) {
+            ask(clear, "The list is emptied. No file is touched.", confirm = "Clear", cancel = "Keep", danger = true) { log.clear(); show() }
+        }
+        caption("Kept on this phone only. Your agent cannot read this list or clear it.")
+        section("Newest first")
+        val now = System.currentTimeMillis()
+        val storage = PhoneStorage(this)
+        for (entry in entries) {
+            // A delete request says how you answered it, looked up now rather than when it was asked.
+            val answer = if (entry.deleteRequest <= 0L) "" else
+                ActivityLog.deleteWords(runCatching { storage.deleteRequest(entry.deleteRequest).getString("state") }.getOrNull())
+            val detail = listOf(answer, entry.detail, ChatUi.clock(entry.timeMs, now)).filter { it.isNotEmpty() }.joinToString(" · ")
+            line(entry.title, detail, null, null)
+        }
     }
 
     private fun about() {

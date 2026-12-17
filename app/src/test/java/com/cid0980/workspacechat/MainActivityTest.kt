@@ -2,6 +2,7 @@ package com.cid0980.workspacechat
 
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.os.Looper
@@ -27,6 +28,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 
@@ -71,8 +73,7 @@ class MainActivityTest {
     @Before
     fun connectedBridge() {
         val app = RuntimeEnvironment.getApplication()
-        app.getSharedPreferences("inbox", 0).edit().clear().commit()
-        app.getSharedPreferences("settings", 0).edit().clear().commit()
+        TestState.reset(app)
         inbox = Inbox(app)
         ChatService.inbox = inbox
         ChatService.url = "https://example.trycloudflare.com"
@@ -89,6 +90,143 @@ class MainActivityTest {
         ChatService.agentMessage = ""
         ChatService.agentTasks = emptyList()
         ChatService.lastAgentSeenMs = 0L
+        TestState.reset(RuntimeEnvironment.getApplication())
+    }
+
+    private fun start(intent: Intent? = null): ActivityController<MainActivity> {
+        val controller = if (intent == null) Robolectric.buildActivity(MainActivity::class.java) else Robolectric.buildActivity(MainActivity::class.java, intent)
+        controller.setup()
+        shadowOf(Looper.getMainLooper()).idle()
+        return controller
+    }
+
+    private fun contentOf(controller: ActivityController<MainActivity>): ViewGroup = controller.get().findViewById(android.R.id.content)
+    private fun described(root: View, words: String) = find(root) { it.contentDescription?.toString() == words }
+
+    @Test
+    fun theSwitchAtTheTopLeadsToChat2WithItsOwnMessagesAndItsOwnDraft() {
+        val app = RuntimeEnvironment.getApplication()
+        val prefs = app.getSharedPreferences("settings", 0)
+        prefs.edit().putString("token", "first-token").putString("token2", "second-token").commit()
+        inbox.add("agent", "This belongs to Chat 1")
+        val controller = start()
+        var root = contentOf(controller)
+
+        assertNotNull(find(root) { it is TextView && it.text.toString().contains("This belongs to Chat 1") })
+        assertTrue(described(root, "Chat 1, selected")!!.isSelected)
+        assertFalse(described(root, "Chat 2")!!.isSelected)
+        (find(root) { it is EditText } as EditText).setText("Half a thought")
+
+        described(root, "Chat 2")!!.performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        // Chat 2 is on screen and remembered. Nothing of Chat 1 is in it.
+        assertEquals(1, ChatService.current)
+        assertEquals(1, prefs.getInt("current_chat", 0))
+        root = contentOf(controller)
+        assertTrue(described(root, "Chat 2, selected")!!.isSelected)
+        assertNull(find(root) { it is TextView && it.text.toString().contains("This belongs to Chat 1") })
+        assertNotNull(text(root, "A second conversation"))
+        assertNotNull(text(root, ChatUi.CHAT_2_WELCOME))
+        assertEquals("", (find(root) { it is EditText } as EditText).text.toString())
+        assertEquals("Half a thought", prefs.getString("draft", null))
+
+        // Its welcome hands out its own connection.
+        text(root, "Copy Chat 2 connection")!!.performClick()
+        val copied = (app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip!!.getItemAt(0).text.toString()
+        assertTrue(copied, copied.endsWith("URL: https://example.trycloudflare.com\nToken: second-token"))
+        assertFalse(copied, copied.contains("first-token"))
+
+        // What is typed here stays here, and Chat 1 gets back what was typed there.
+        (find(root) { it is EditText } as EditText).setText("For the other agent")
+        described(root, "Chat 1")!!.performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        root = contentOf(controller)
+        assertEquals(0, ChatService.current)
+        assertEquals("Half a thought", (find(root) { it is EditText } as EditText).text.toString())
+        assertEquals("For the other agent", prefs.getString("draft2", null))
+        assertNotNull(find(root) { it is TextView && it.text.toString().contains("This belongs to Chat 1") })
+    }
+
+    @Test
+    fun aMessageIsSentToTheChatThatIsOpen() {
+        val app = RuntimeEnvironment.getApplication()
+        ChatService.showChat(app, 1)
+        val second = ChatService.sharedInbox(app, 1)
+        second.add("agent", "Ship it now?", choices = listOf("Yes", "No"))
+
+        val root = open()
+        described(root, "Answer: Yes")!!.performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertEquals(0, inbox.messages().length())
+        val sent = second.messages(unreadOnly = true)
+        assertEquals(1, sent.length())
+        assertEquals("Yes", sent.getJSONObject(0).getString("text"))
+    }
+
+    @Test
+    fun aDotOnTheSwitchSaysTheOtherChatHasNewReplies() {
+        val app = RuntimeEnvironment.getApplication()
+        val controller = start()
+        var root = contentOf(controller)
+        assertNotNull(described(root, "Chat 2"))
+
+        ChatService.notifyReply(app, "Chat 2 is done.", emptyList(), 1)
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
+
+        val other = described(root, "Chat 2, new messages") as ViewGroup
+        assertEquals(View.VISIBLE, other.getChildAt(1).visibility)
+        // The chat on screen never gets a dot.
+        assertEquals(View.GONE, (described(root, "Chat 1, selected") as ViewGroup).getChildAt(1).visibility)
+
+        // Opening that chat is what clears it.
+        other.performClick()
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
+        root = contentOf(controller)
+        assertEquals(0, ChatService.sides[1].unseenCount)
+        assertNotNull(described(root, "Chat 2, selected"))
+        assertNotNull(described(root, "Chat 1"))
+    }
+
+    @Test
+    fun aNotificationOpensTheChatItIsAbout() {
+        val app = RuntimeEnvironment.getApplication()
+        val controller = start(Intent(app, MainActivity::class.java).putExtra(ChatService.EXTRA_CHAT, 1))
+
+        assertEquals(1, ChatService.current)
+        assertNotNull(described(contentOf(controller), "Chat 2, selected"))
+        // It is used once: turning the phone must not jump back to that chat later.
+        assertFalse(controller.get().intent.hasExtra(ChatService.EXTRA_CHAT))
+
+        // The app is already open on Chat 2 when a notification of Chat 1 is tapped.
+        controller.newIntent(Intent(app, MainActivity::class.java).putExtra(ChatService.EXTRA_CHAT, 0))
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(0, ChatService.current)
+        assertNotNull(described(contentOf(controller), "Chat 1, selected"))
+    }
+
+    @Test
+    fun theChosenTextSizeAppliesToTheMessages() {
+        val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("settings", 0)
+        inbox.add("agent", "A plain line")
+        inbox.add("user", "My own line")
+        fun sizes(): Pair<Float, Float> {
+            val root = open()
+            return (find(root) { it is TextView && it.text.toString() == "A plain line" } as TextView).textSize to
+                (find(root) { it is TextView && it.text.toString() == "My own line" } as TextView).textSize
+        }
+
+        val normal = sizes()
+        prefs.edit().putString(ChatUi.KEY_TEXT_SIZE, "large").commit()
+        val large = sizes()
+        prefs.edit().putString(ChatUi.KEY_TEXT_SIZE, "small").commit()
+        val small = sizes()
+
+        assertEquals(normal.first * ChatUi.textScale("large"), large.first, .6f)
+        assertEquals(normal.second * ChatUi.textScale("large"), large.second, .6f)
+        assertEquals(normal.first * ChatUi.textScale("small"), small.first, .6f)
+        assertTrue(small.second < normal.second && normal.second < large.second)
     }
 
     @Test
@@ -297,8 +435,11 @@ class MainActivityTest {
         picked.drop(1).forEach { clip.addItem(android.content.ClipData.Item(it)) }
         shadowOf(activity).receiveResult(asked.intent, android.app.Activity.RESULT_OK, android.content.Intent().apply { clipData = clip })
         val deadline = System.currentTimeMillis() + 5_000
-        while (inbox.messages().length() < 3 && System.currentTimeMillis() < deadline) Thread.sleep(20)
-        shadowOf(Looper.getMainLooper()).idle()
+        // The files are saved on another thread, which says so on this one when the last is in.
+        while (System.currentTimeMillis() < deadline && (inbox.messages().length() < 3 || org.robolectric.shadows.ShadowToast.getLatestToast() == null)) {
+            Thread.sleep(20)
+            shadowOf(Looper.getMainLooper()).idle()
+        }
 
         val sent = inbox.messages()
         assertEquals(

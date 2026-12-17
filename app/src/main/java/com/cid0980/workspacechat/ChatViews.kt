@@ -31,7 +31,7 @@ import android.widget.ScrollView
 // Small drawn pieces of the chat screen. Every icon is a shape, so nothing depends on a font glyph.
 
 internal class IconDrawable(private val kind: Kind, color: Int, private val stroke: Float) : Drawable() {
-    enum class Kind { SEND, PLUS, CLOSE, MENU, UP, DOWN, SEARCH, REPLY, COPY, SETTINGS, MOON, SUN, FILE, URGENT, PICTURE, NEXT, CHECK, SELECT, EDIT, BELL, LINK, PULSE, FOLDER, UPDATE, INFO }
+    enum class Kind { SEND, PLUS, CLOSE, MENU, UP, DOWN, SEARCH, REPLY, COPY, SETTINGS, MOON, SUN, FILE, URGENT, PICTURE, NEXT, CHECK, SELECT, EDIT, BELL, LINK, PULSE, FOLDER, UPDATE, INFO, CLOCK }
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND; strokeWidth = stroke; this.color = color
@@ -55,6 +55,11 @@ internal class IconDrawable(private val kind: Kind, color: Int, private val stro
             Kind.CLOSE -> { val d = u * .75f; lines(canvas, x - d, y - d, x + d, y + d); lines(canvas, x - d, y + d, x + d, y - d) }
             Kind.UP -> lines(canvas, x - u, y + u * .5f, x, y - u * .5f, x + u, y + u * .5f)
             Kind.DOWN -> lines(canvas, x - u, y - u * .5f, x, y + u * .5f, x + u, y - u * .5f)
+            Kind.CLOCK -> {
+                // A dial with its two hands.
+                canvas.drawCircle(x, y, u * 1.05f, paint)
+                lines(canvas, x, y - u * .6f, x, y, x + u * .45f, y + u * .3f)
+            }
             Kind.SEARCH -> {
                 canvas.drawCircle(x - u * .2f, y - u * .2f, u * .75f, paint)
                 lines(canvas, x + u * .38f, y + u * .38f, x + u, y + u)

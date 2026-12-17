@@ -6,6 +6,7 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -20,7 +21,7 @@ class StatusWidgetTest {
 
     @Before
     fun emptyInbox() {
-        app.getSharedPreferences("inbox", 0).edit().clear().commit()
+        TestState.reset(app)
         ChatService.inbox = Inbox(app)
         ChatService.chatVisible = false
         ChatService.chatOpened(app)
@@ -34,6 +35,7 @@ class StatusWidgetTest {
         ChatService.agentTasks = emptyList()
         ChatService.lastAgentSeenMs = 0L
         ChatService.chatOpened(app)
+        TestState.reset(app)
     }
 
     @Test
@@ -65,7 +67,62 @@ class StatusWidgetTest {
         ChatService.agentTasks = listOf(AgentTask("Read messages", "done"), AgentTask("Run tests", "active"))
         ChatService.notifyReply(app, "Half way there")
 
-        assertEquals(ChatUi.WidgetSummary("Run tests", "1 of 2 steps · 1 new reply", 50, ChatUi.Pose.WORKING), StatusWidget.summary(app))
+        assertEquals(
+            ChatUi.WidgetSummary("Run tests", "1 of 2 steps · 1 new reply", 50, ChatUi.Pose.WORKING, ChatUi.AddressState.LIVE),
+            StatusWidget.summary(app),
+        )
+    }
+
+    @Test
+    fun widgetSaysWhetherTheAddressIsLiveAndOffersCopyOnlyWithAnAddress() {
+        fun drawn(state: ChatUi.AddressState) = draw(ChatUi.WidgetSummary("Agent listening", "Ready for your message", -1, ChatUi.Pose.CALM, state))
+        fun word(widget: View) = widget.findViewById<TextView>(R.id.widget_address)
+
+        val live = drawn(ChatUi.AddressState.LIVE)
+        assertEquals("Address live", word(live).text.toString())
+        assertEquals(app.getColor(R.color.widget_live), word(live).currentTextColor)
+        assertEquals("Copy", live.findViewById<TextView>(R.id.widget_copy).text.toString())
+        assertEquals("Copy the connection for your agent", live.findViewById<View>(R.id.widget_copy).contentDescription.toString())
+        assertEquals(View.VISIBLE, live.findViewById<View>(R.id.widget_copy).visibility)
+
+        val pending = drawn(ChatUi.AddressState.PENDING)
+        assertEquals("Not live yet", word(pending).text.toString())
+        assertEquals(app.getColor(R.color.widget_wait), word(pending).currentTextColor)
+        // An address that is not live yet can already be copied; the copy says that it is not live.
+        assertEquals(View.VISIBLE, pending.findViewById<View>(R.id.widget_copy).visibility)
+
+        val standIn = drawn(ChatUi.AddressState.STAND_IN)
+        assertEquals("Stand-in live", word(standIn).text.toString())
+        assertEquals(View.VISIBLE, standIn.findViewById<View>(R.id.widget_copy).visibility)
+
+        val none = drawn(ChatUi.AddressState.NONE)
+        assertEquals("No address", word(none).text.toString())
+        assertEquals(app.getColor(R.color.widget_muted), word(none).currentTextColor)
+        assertEquals(View.INVISIBLE, none.findViewById<View>(R.id.widget_copy).visibility)
+    }
+
+    @Test
+    fun widgetFollowsTheChatThatIsOpenAndTheRouteThatAnswers() {
+        ChatService.url = "https://example.trycloudflare.com"
+        ChatService.addressPending = true
+        assertEquals(ChatUi.AddressState.PENDING, StatusWidget.summary(app).address)
+
+        // The second route answers while the main address does not: the bridge is reachable.
+        ChatService.url = null
+        ChatService.addressPending = false
+        ChatService.secondUrl = "https://abc123def.lhr.life"
+        val standIn = StatusWidget.summary(app)
+        assertEquals(ChatUi.AddressState.STAND_IN, standIn.address)
+        assertNotEquals("Bridge offline", standIn.title)
+        assertNotEquals(ChatUi.Pose.ASLEEP, standIn.pose)
+
+        // Chat 2's agent is working; Chat 1's is not. The widget shows the chat that is open in the app.
+        ChatService.sides[1].lastAgentSeenMs = System.currentTimeMillis()
+        ChatService.sides[1].agentState = "working"
+        ChatService.sides[1].agentTasks = listOf(AgentTask("Draw the icon", "active"))
+        assertNotEquals("Draw the icon", StatusWidget.summary(app).title)
+        ChatService.showChat(app, 1)
+        assertEquals("Draw the icon", StatusWidget.summary(app).title)
     }
 
     @Test

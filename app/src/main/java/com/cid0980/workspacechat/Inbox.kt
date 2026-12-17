@@ -5,8 +5,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Persistent, bounded inbox. ACK means "read by agent", not "acted on". */
-class Inbox(context: Context) {
-    private val prefs = context.getSharedPreferences("inbox", Context.MODE_PRIVATE)
+/** The messages of one chat. Chat 1 keeps the store the app always had; Chat 2 has its own beside it. */
+class Inbox(context: Context, chat: Int = 0) {
+    private val prefs = context.getSharedPreferences(if (chat == 0) "inbox" else "inbox2", Context.MODE_PRIVATE)
     private val rows = mutableListOf<JSONObject>()
     private var next = prefs.getLong("next", 1L)
     @Volatile var revision = 0L; private set

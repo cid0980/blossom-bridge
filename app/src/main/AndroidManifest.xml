@@ -10,13 +10,32 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
     <!-- All files access. Android grants it only on its own settings screen, and the app also keeps it behind a switch that starts off. -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
+    <!-- Lets a bridge that was on come back after the phone restarts. It has a switch in Settings, Keep running. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <application android:label="Blossom Bridge" android:icon="@drawable/workspace_avatar" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:usesCleartextTraffic="false" android:allowBackup="false">
-        <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
+        <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
+            <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+            <!-- Holding the pull-down tile opens the app. -->
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES"/></intent-filter>
+        </activity>
         <activity android:name=".SettingsActivity" android:exported="false"/>
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.fileprovider" android:exported="false" android:grantUriPermissions="true"><meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths"/></provider>
         <service android:name=".ChatService" android:exported="false" android:foregroundServiceType="dataSync"/>
         <!-- Reply and Mark as read on the reply notification. Not exported: only this app's own notification reaches it. -->
         <receiver android:name=".NotificationReplyReceiver" android:exported="false"/>
+        <!-- Copy on the widget and on the "address is live" notification. Not exported: only this app's own widget and notification reach it. -->
+        <receiver android:name=".CopyReceiver" android:exported="false"/>
+        <!-- Starts the bridge again after the phone restarts or the app is updated, when it was on before. Not exported: Android delivers these two broadcasts itself. -->
+        <receiver android:name=".BootReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+            </intent-filter>
+        </receiver>
+        <!-- The tile in the pull-down panel. Exported because the system binds to it, and only the system can: it must hold BIND_QUICK_SETTINGS_TILE. -->
+        <service android:name=".BridgeTile" android:exported="true" android:label="@string/tile_name" android:icon="@drawable/ic_notification" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
+        </service>
         <!-- Home screen widget. Not exported: the system updates it through AppWidgetManager. -->
         <receiver android:name=".StatusWidget" android:exported="false" android:label="@string/widget_name">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>

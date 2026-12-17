@@ -53,6 +53,8 @@ dependencies {
     implementation("org.nanohttpd:nanohttpd:2.3.1")
     implementation("androidx.core:core:1.13.1")
     implementation("androidx.documentfile:documentfile:1.0.1")
+    // SSH for the second route (localhost.run). Used only when its switch in Settings is on.
+    implementation("com.github.mwiede:jsch:2.28.9")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.14.1")
 }

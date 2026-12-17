@@ -1,5 +1,6 @@
 package com.cid0980.workspacechat
 
+import android.app.NotificationManager
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -50,6 +51,17 @@ class SettingsActivityTest {
     /** The row a title belongs to: title, its column of text, then the row itself. */
     private fun rowOf(root: View, title: String) = text(root, title)!!.parent.parent as ViewGroup
 
+    /** Every row with this title, from the top of the page down. */
+    private fun rowsOf(view: View, title: String, out: MutableList<ViewGroup> = mutableListOf()): List<ViewGroup> {
+        if (view is TextView && view.text.toString() == title) out += view.parent.parent as ViewGroup
+        if (view is ViewGroup) for (i in 0 until view.childCount) rowsOf(view.getChildAt(i), title, out)
+        return out
+    }
+
+    private val notifications get() = shadowOf(app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+    private fun pass(seconds: Long = 2) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(seconds))
+    private fun clip() = (app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip!!.getItemAt(0).text.toString()
+
     /** The category on the first page with this title. */
     private fun tileOf(root: View, title: String) = text(root, title)!!.parent as ViewGroup
 
@@ -78,6 +90,8 @@ class SettingsActivityTest {
 
     @Before
     fun connectedBridge() {
+        TestState.reset(app)
+        (app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancelAll()
         prefs.edit().clear().putString("token", "test-token").commit()
         ChatService.url = "https://calm-rose-petal-example.trycloudflare.com"
         ChatService.state = "Tunnel connected"
@@ -94,6 +108,7 @@ class SettingsActivityTest {
         // Settings asks and answers on the page. No test may leave a dialog or a toast behind.
         assertNull(ShadowDialog.getLatestDialog())
         assertNull(ShadowToast.getLatestToast())
+        TestState.reset(app)
     }
 
     @Test
@@ -101,7 +116,7 @@ class SettingsActivityTest {
         val root = open()
         val shown = texts(root)
 
-        val titles = listOf("Appearance", "Notifications", "Connection", "Keep running", "Files", "Attachments", "Updates", "About")
+        val titles = listOf("Appearance", "Notifications", "Connection", "Keep running", "Files", "Attachments", "Activity", "Updates", "About")
         assertEquals(titles, shown.filter { it in titles })
         // Two categories side by side.
         assertSame(tileOf(root, "Appearance").parent, tileOf(root, "Notifications").parent)
@@ -112,6 +127,7 @@ class SettingsActivityTest {
         assertEquals(listOf("Keep running", "Stays awake · battery restricted"), texts(tileOf(root, "Keep running")))
         assertEquals(listOf("Files", "Nothing shared"), texts(tileOf(root, "Files")))
         assertEquals(listOf("Attachments", "None saved"), texts(tileOf(root, "Attachments")))
+        assertEquals(listOf("Activity", "Nothing opened yet"), texts(tileOf(root, "Activity")))
         // The rows themselves live on the pages, not here.
         assertNull(text(root, "Dark mode"))
         assertNull(text(root, "Rotate access token"))
@@ -121,7 +137,7 @@ class SettingsActivityTest {
             "Appearance" to SettingsActivity.APPEARANCE, "Notifications" to SettingsActivity.NOTIFICATIONS,
             "Connection" to SettingsActivity.CONNECTION, "Keep running" to SettingsActivity.RUNNING,
             "Files" to SettingsActivity.FILES, "Attachments" to SettingsActivity.ATTACHMENTS,
-            "Updates" to SettingsActivity.UPDATES, "About" to SettingsActivity.ABOUT,
+            "Activity" to SettingsActivity.ACTIVITY, "Updates" to SettingsActivity.UPDATES, "About" to SettingsActivity.ABOUT,
         )) {
             tileOf(root, title).performClick()
             assertEquals(title, page, openedPage())
@@ -484,5 +500,265 @@ class SettingsActivityTest {
         assertNotNull(text(about, "Chat bridge only: no Accessibility service, no overlay, no screen capture, no camera and no SMS."))
         rowOf(about, "Source").performClick()
         assertEquals("https://github.com/cid0980/workspace-live-chat", shadowOf(app).nextStartedActivity.dataString)
+    }
+
+    @Test
+    fun activityListsWhatTheAgentDidAndOnlyYouClearIt() {
+        val empty = open(SettingsActivity.ACTIVITY)
+        assertNotNull(text(empty, "Nothing yet"))
+        assertNull(text(empty, "Clear the list"))
+        assertTrue(texts(empty).any { it.endsWith("your agent cannot read this list or clear it.") })
+
+        val log = ActivityLog.shared(app)
+        val now = System.currentTimeMillis()
+        log.add("Listed a folder", "Download", now = now - 120_000)
+        log.add("Opened a file", "Download / notes.txt", now = now - 60_000)
+        val root = open(SettingsActivity.ACTIVITY)
+        val shown = texts(root)
+
+        // Newest first, each with where and when, and none of them does anything when tapped.
+        assertTrue(shown.toString(), shown.indexOf("Opened a file") in 0 until shown.indexOf("Listed a folder"))
+        val opened = rowOf(root, "Opened a file")
+        assertEquals(listOf("Opened a file", "Download / notes.txt · ${ChatUi.clock(now - 60_000, now)}"), texts(opened))
+        assertFalse(opened.isClickable)
+        assertEquals(listOf("Activity", "Last: ${ChatUi.clock(now - 60_000, now)}"), texts(tileOf(open(), "Activity")))
+
+        // Clearing asks first, under the row.
+        val clear = rowOf(root, "Clear the list")
+        assertEquals(listOf("Clear the list", "2 entries"), texts(clear))
+        clear.performClick()
+        assertEquals(listOf("The list is emptied. No file is touched.", "Keep", "Clear"), texts(questionUnder(clear)))
+        text(root, "Keep")!!.performClick()
+        assertEquals(2, log.list().size)
+
+        clear.performClick()
+        text(root, "Clear")!!.performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(0, log.list().size)
+        assertNotNull(text(root, "Nothing yet"))
+        assertNull(text(root, "Opened a file"))
+    }
+
+    @Test
+    fun textSizeIsOneOfThreeAndTheSampleFollowsTheChoice() {
+        val root = open(SettingsActivity.APPEARANCE)
+        val sample = text(root, "This is how a message in the chat looks.")!!
+        val normal = sample.textSize
+        assertEquals("Selected", rowOf(root, "Normal").stateDescription)
+        assertEquals("Not selected", rowOf(root, "Small").stateDescription)
+        assertEquals("Not selected", rowOf(root, "Large").stateDescription)
+
+        rowOf(root, "Large").performClick()
+        assertEquals("large", prefs.getString(ChatUi.KEY_TEXT_SIZE, null))
+        assertTrue(sample.textSize > normal)
+        assertEquals("Selected", rowOf(root, "Large").stateDescription)
+        assertEquals("Not selected", rowOf(root, "Normal").stateDescription)
+
+        rowOf(root, "Small").performClick()
+        assertEquals("small", prefs.getString(ChatUi.KEY_TEXT_SIZE, null))
+        assertTrue(sample.textSize < normal)
+
+        rowOf(root, "Normal").performClick()
+        assertEquals(normal, sample.textSize)
+        // The choice is still marked when the page is opened again.
+        prefs.edit().putString(ChatUi.KEY_TEXT_SIZE, "large").commit()
+        assertEquals("Selected", rowOf(open(SettingsActivity.APPEARANCE), "Large").stateDescription)
+    }
+
+    @Test
+    fun theSecondRouteStaysOffUntilTheQuestionIsAnswered() {
+        val root = open(SettingsActivity.CONNECTION)
+        val row = rowOf(root, "Second route")
+        assertEquals("Off", row.stateDescription)
+        assertEquals(listOf("Second route", "Off"), texts(row))
+        // Switched off, it has no row among the things that are happening now.
+        assertEquals(1, rowsOf(root, "Second route").size)
+
+        row.performClick()
+        assertFalse(prefs.getBoolean(SecondRoute.KEY, false))
+        val asked = questionUnder(row)
+        val body = texts(asked)[0]
+        assertTrue(body, body.contains("localhost.run, a free service of another company"))
+        assertTrue(body, body.contains("pass through that company's servers and it can read them"))
+        assertEquals(listOf("Cancel", "Turn on"), texts(asked).drop(1))
+        text(asked, "Cancel")!!.performClick()
+        assertFalse(prefs.getBoolean(SecondRoute.KEY, false))
+        assertEquals("Off", row.stateDescription)
+
+        row.performClick()
+        text(root, "Turn on")!!.performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(prefs.getBoolean(SecondRoute.KEY, false))
+        val rows = rowsOf(root, "Second route")
+        assertEquals(2, rows.size)
+        assertEquals("On", rows[1].stateDescription)
+        assertEquals(listOf("Second route", "Opens a stand-in address through localhost.run"), texts(rows[1]))
+
+        // The row under "Now" says what the route is doing.
+        ChatService.secondState = "Ready"
+        pass()
+        assertEquals(listOf("Second route", "Not needed: the Cloudflare address is live"), texts(rows[0]))
+        rows[0].performClick()
+        assertEquals(listOf("Second route", "Not open, so there is nothing to copy"), texts(rows[0]))
+
+        // A new Cloudflare address does not answer yet and the second route does: that is the address to use.
+        ChatService.addressPending = true
+        ChatService.secondUrl = "https://abc123def.lhr.life"
+        ChatService.secondState = "Open"
+        pass(5)
+        assertEquals(listOf("Second route", "Live · use this for now"), texts(rows[0]))
+        assertNotNull(text(root, "Stand-in live"))
+        assertNotNull(text(root, "https://abc123def.lhr.life"))
+        rows[0].performClick()
+        assertEquals("URL: https://abc123def.lhr.life\nToken: test-token\n" + ChatUi.STAND_IN_NOTE, clip())
+        assertTrue(texts(rows[0]).toString(), texts(rows[0])[1].startsWith("Copied"))
+
+        // Switching it off needs no question.
+        rows[1].performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(prefs.getBoolean(SecondRoute.KEY, true))
+        assertEquals(1, rowsOf(root, "Second route").size)
+    }
+
+    @Test
+    fun wrongTokensAreCountedAndALockEndsOnlyAfterTheQuestion() {
+        val root = open(SettingsActivity.CONNECTION)
+        assertEquals(listOf("Wrong tokens", "None since the bridge started"), texts(rowOf(root, "Wrong tokens")))
+        assertFalse(rowOf(root, "Wrong tokens").isClickable)
+
+        val now = System.currentTimeMillis()
+        repeat(2) { ChatService.guard.wrong(now) }
+        pass()
+        assertEquals(
+            listOf("Wrong tokens", "2 since the bridge started · the last one today ${ChatUi.clock(now, now)}"),
+            texts(rowOf(root, "Wrong tokens")),
+        )
+
+        // The fifth within a minute locks the bridge. The page says so and offers to end the lock.
+        repeat(3) { ChatService.guard.wrong(now) }
+        ChatService.notifyLocked(app, ChatService.guard.lockMs)
+        assertNotNull(notifications.getNotification(ChatService.LOCK_NOTIFICATION))
+        pass()
+        val row = rowOf(root, "Wrong tokens")
+        assertEquals(
+            listOf("Wrong tokens", "Locked until ${ChatUi.clock(ChatService.guard.lockedUntil, now)}: every request is refused"),
+            texts(row),
+        )
+        assertTrue(row.isClickable)
+
+        row.performClick()
+        val asked = questionUnder(row)
+        assertTrue(texts(asked)[0], texts(asked)[0].startsWith("Requests with the right token are answered again at once."))
+        assertEquals(listOf("Keep it", "End the lock"), texts(asked).drop(1))
+        text(asked, "Keep it")!!.performClick()
+        assertTrue(ChatService.guard.locked(System.currentTimeMillis()))
+
+        row.performClick()
+        text(root, "End the lock")!!.performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(ChatService.guard.locked(System.currentTimeMillis()))
+        assertNull(notifications.getNotification(ChatService.LOCK_NOTIFICATION))
+        assertFalse(rowOf(root, "Wrong tokens").isClickable)
+        assertTrue(texts(rowOf(root, "Wrong tokens"))[1].startsWith("5 since the bridge started"))
+        // The token was not touched: ending a lock and rotating are two different answers.
+        assertEquals("test-token", prefs.getString("token", null))
+    }
+
+    @Test
+    fun theLockWarningOpensTheRotateQuestionAndRotatingStillNeedsTheTap() {
+        val intent = Intent(app, SettingsActivity::class.java)
+            .putExtra(SettingsActivity.EXTRA_PAGE, SettingsActivity.CONNECTION).putExtra(SettingsActivity.EXTRA_ASK, SettingsActivity.ASK_ROTATE)
+        val root = Robolectric.buildActivity(SettingsActivity::class.java, intent).setup().get().findViewById<ViewGroup>(android.R.id.content)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        val asked = questionUnder(rowOf(root, "Rotate access token"))
+        assertEquals(listOf("Cancel", "Rotate"), texts(asked).drop(1))
+        assertEquals("test-token", prefs.getString("token", null))
+
+        // The question is opened once. Closed, it stays closed when the page is drawn again.
+        text(asked, "Cancel")!!.performClick()
+        ChatService.state = "Stopped"
+        ChatService.url = null
+        pass()
+        assertNotNull(text(root, "Start the bridge"))
+        assertNull(text(root, "Rotate"))
+        assertEquals("test-token", prefs.getString("token", null))
+    }
+
+    @Test
+    fun startAfterARestartIsOnUntilSwitchedOff() {
+        val root = open(SettingsActivity.RUNNING)
+        val row = rowOf(root, "Start after a restart")
+        assertEquals("On", row.stateDescription)
+        assertEquals(listOf("Start after a restart", "The bridge comes back by itself"), texts(row))
+
+        row.performClick()
+
+        assertFalse(prefs.getBoolean(BootReceiver.KEY, true))
+        assertEquals("Off", row.stateDescription)
+        assertEquals(listOf("Start after a restart", "The bridge stays off until you open the app"), texts(row))
+        assertTrue(texts(root).any { it.contains("one you stopped stays stopped") })
+    }
+
+    @Test
+    fun beingToldAboutAnUpdateIsOffUntilSwitchedOn() {
+        val root = open(SettingsActivity.UPDATES)
+        val row = rowOf(root, "Tell me when an update is ready")
+        assertEquals("Off", row.stateDescription)
+        assertEquals(listOf("Tell me when an update is ready", "Off"), texts(row))
+        assertFalse(prefs.getBoolean(UpdateNotice.KEY, false))
+
+        row.performClick()
+
+        assertTrue(prefs.getBoolean(UpdateNotice.KEY, false))
+        assertEquals(listOf("Tell me when an update is ready", "Asks GitHub once a day while the bridge is on"), texts(row))
+        assertTrue(texts(root).any { it.contains("it downloads nothing and installs nothing") })
+    }
+
+    @Test
+    fun diagnosticsListTheLastAddresses() {
+        assertNull(text(open(SettingsActivity.DIAGNOSTICS), "Your last addresses"))
+
+        val now = System.currentTimeMillis()
+        val minute = 60_000L
+        val history = ChatService.addressHistory(app)
+        history.started("https://old-name.trycloudflare.com", now - 20 * minute)
+        history.answered(now - 18 * minute)
+        history.started("https://new-name.trycloudflare.com", now - 10 * minute)
+
+        val shown = texts(open(SettingsActivity.DIAGNOSTICS))
+        assertTrue(shown.toString(), shown.contains("Your last addresses"))
+        val newest = shown.indexOf("Not live yet · waiting 10 min")
+        val older = shown.indexOf("Live after 2 min · used for 8 min · ended: a new address replaced it")
+        assertTrue(shown.toString(), newest in 0 until older)
+        assertEquals(ChatUi.dayTime(now - 10 * minute, now), shown[newest - 1])
+        // The report that is copied has the same list.
+        assertTrue(shown.last(), shown.last().contains("Last addresses, newest first\n• "))
+        assertTrue(shown.last(), shown.last().contains("Live after 2 min · used for 8 min · ended: a new address replaced it"))
+    }
+
+    @Test
+    fun withTwoChatsSettingsSaysWhichChatTheDetailsBelongTo() {
+        prefs.edit().putString("token2", "second-token").commit()
+        ChatService.showChat(app, 1)
+        val root = open(SettingsActivity.CONNECTION)
+
+        val copy = rowOf(root, "Copy connection details")
+        assertEquals(listOf("Copy connection details", "The address and the token of Chat 2"), texts(copy))
+        assertNotNull(text(root, "These are for Chat 2, the chat that is open in the app. Each chat has its own token, so an Arena chat only sees the conversation you gave it."))
+        copy.performClick()
+        assertEquals("URL: https://calm-rose-petal-example.trycloudflare.com\nToken: second-token", clip())
+
+        // A new token for Chat 2 leaves Chat 1 with the one it has.
+        val rotate = rowOf(root, "Rotate access token")
+        assertEquals(listOf("Rotate access token", "Replaces the token of Chat 2 without restarting the tunnel"), texts(rotate))
+        rotate.performClick()
+        assertEquals(
+            "The old token of Chat 2 stops working at once. The address stays the same; give the new token to your agent privately.",
+            texts(questionUnder(rotate))[0],
+        )
+        text(root, "Rotate")!!.performClick()
+        assertNotEquals("second-token", prefs.getString("token2", null))
+        assertEquals("test-token", prefs.getString("token", null))
     }
 }

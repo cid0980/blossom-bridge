@@ -2,7 +2,8 @@ package com.cid0980.workspacechat
 
 /** A phone-side summary that distinguishes tunnel registration from remote HTTP reachability. */
 internal object TunnelDiagnosticReport {
-    fun build(state: String, currentUrl: String?, rawLog: String, addressCheck: String = ""): String {
+    /** [history] is the list of the last addresses in words, newest first; it names no address. */
+    fun build(state: String, currentUrl: String?, rawLog: String, addressCheck: String = "", history: List<String> = emptyList()): String {
         val log = rawLog.trim().ifBlank { "No Cloudflare diagnostics yet" }
         val hasRegistration = log.contains("Registered tunnel connection", ignoreCase = true)
         val loopbackDnsRefusal = log.contains("on [::1]:53", ignoreCase = true) &&
@@ -47,6 +48,11 @@ internal object TunnelDiagnosticReport {
             appendLine()
             appendLine("Diagnosis")
             diagnosis.forEach { appendLine("• $it") }
+            if (history.isNotEmpty()) {
+                appendLine()
+                appendLine("Last addresses, newest first")
+                history.forEach { appendLine("• $it") }
+            }
             appendLine()
             appendLine("Recent sanitized Cloudflare log")
             append(log)

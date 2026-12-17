@@ -5,6 +5,9 @@ import android.text.util.Linkify
 import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /** Blossom palette shared by the chat and settings screens: soft pink by day, deep plum at night. */
@@ -365,10 +368,98 @@ object ChatUi {
     const val NOT_LIVE_NOTE = "This address is new and may not answer for several minutes (DNS error or HTTP 530 until then). " +
         "Try /health every 15 seconds for up to 20 minutes before you report it as unavailable."
 
+    /**
+     * Goes with a connection that names the second route's address, so the agent knows it is temporary and
+     * how to move to the main address once that answers.
+     */
+    const val STAND_IN_NOTE = "This is a stand-in address through localhost.run while Cloudflare publishes the main one. " +
+        "Every answer on it carries main_live; once that is true, use main_address with the same token."
+
+    /** What the second route is doing, for its row in Settings. [state] is the bridge's own word for it. */
+    fun secondWords(running: Boolean, second: String?, mainLive: Boolean, state: String): String = when {
+        !running -> "The bridge is stopped"
+        second != null && mainLive -> "Live · closes soon, the Cloudflare address answers"
+        second != null -> "Live · use this for now"
+        state == "Ready" && mainLive -> "Not needed: the Cloudflare address is live"
+        state == "Ready" -> "Opens when the Cloudflare address is not live for half a minute"
+        else -> state
+    }
+
+    /** The notification that offers the second route's address. */
+    const val STAND_IN_NOTICE = "Cloudflare has not published the new address yet. The second route works now: copy the connection and paste it in Arena."
+
     /** What the new-address card says under its title. */
-    fun addressCardDetail(pending: Boolean): String =
-        if (pending) "Cloudflare is still publishing it, which can take a few minutes. You can already copy it and paste it in Arena."
-        else "Arena still has the old one. Copy the new connection and paste it there."
+    fun addressCardDetail(pending: Boolean, standIn: Boolean = false): String = when {
+        pending && standIn -> "Cloudflare is still publishing it. The second route is live in the meantime: copy the connection and paste it in Arena."
+        pending -> "Cloudflare is still publishing it, which can take a few minutes. You can already copy it and paste it in Arena."
+        else -> "Arena still has the old one. Copy the new connection and paste it there."
+    }
+
+    /** Whether an agent can reach the phone right now, and on which address. */
+    enum class AddressState { NONE, PENDING, STAND_IN, LIVE }
+
+    /** [second] is the second route's address once it answers. The main address wins as soon as it is live. */
+    fun addressState(url: String?, pending: Boolean, second: String?): AddressState = when {
+        url != null && !pending -> AddressState.LIVE
+        second != null -> AddressState.STAND_IN
+        url != null -> AddressState.PENDING
+        else -> AddressState.NONE
+    }
+
+    /** The address in two or three words, for the widget and the pull-down tile. */
+    fun addressWord(state: AddressState): String = when (state) {
+        AddressState.LIVE -> "Address live"
+        AddressState.STAND_IN -> "Stand-in live"
+        AddressState.PENDING -> "Not live yet"
+        AddressState.NONE -> "No address"
+    }
+
+    /** The app holds two chats. Chat 1 keeps the settings keys it always had; Chat 2 gets its own. */
+    fun chatKey(key: String, chat: Int): String = if (chat == 0) key else key + "2"
+
+    fun chatName(chat: Int): String = "Chat ${chat + 1}"
+
+    /** What a screen reader says for one half of the switch at the top of the chat. */
+    fun chatSwitchWords(chat: Int, selected: Boolean, unseen: Boolean): String =
+        chatName(chat) + (if (selected) ", selected" else if (unseen) ", new messages" else "")
+
+    const val CHAT_2_WELCOME = "Chat 2 has its own messages, its own steps and its own token. Copy its connection and paste it " +
+        "in another Arena chat: that chat sees this conversation only, and Chat 1 stays with the agent it has."
+
+    /** Who a reply notification is from. The chat is only named once the second one is in use. */
+    fun agentName(chat: Int, bothInUse: Boolean): String = if (bothInUse) "Your agent · ${chatName(chat)}" else "Your agent"
+
+    /** Setting: the size of the words in the chat. */
+    const val KEY_TEXT_SIZE = "text_size"
+    val TEXT_SIZES = listOf("small" to "Small", "normal" to "Normal", "large" to "Large")
+
+    fun textScale(choice: String?): Float = when (choice) { "small" -> .88f; "large" -> 1.18f; else -> 1f }
+
+    private val hourMinute = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
+    private val dayMonth = DateTimeFormatter.ofPattern("d MMM", Locale.US)
+
+    /** "Today 19:13", "Yesterday 17:40", "14 Dec 21:05": when something on a list happened. */
+    fun dayTime(timeMs: Long, now: Long, zone: ZoneId = ZoneId.systemDefault()): String {
+        val then = Instant.ofEpochMilli(timeMs).atZone(zone)
+        val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        val day = when (then.toLocalDate()) {
+            today -> "Today"
+            today.minusDays(1) -> "Yesterday"
+            else -> dayMonth.format(then)
+        }
+        return "$day ${hourMinute.format(then)}"
+    }
+
+    /** The time alone for something that happened today, the day with it for anything older. */
+    fun clock(timeMs: Long, now: Long, zone: ZoneId = ZoneId.systemDefault()): String =
+        dayTime(timeMs, now, zone).removePrefix("Today ")
+
+    /** The row in Settings that says whether somebody tried wrong tokens. */
+    fun guardWords(total: Int, lastWrongMs: Long, lockedUntil: Long, now: Long, zone: ZoneId = ZoneId.systemDefault()): String = when {
+        now < lockedUntil -> "Locked until ${clock(lockedUntil, now, zone)}: every request is refused"
+        total == 0 -> "None since the bridge started"
+        else -> "$total since the bridge started · the last one ${dayTime(lastWrongMs, now, zone).replaceFirstChar { it.lowercase() }}"
+    }
 
     /** A tunnel that drops for a moment reconnects by itself; the offline card waits this long before it speaks up. */
     const val OFFLINE_CARD_AFTER_MS = 10_000L
@@ -385,9 +476,18 @@ object ChatUi {
     enum class Pose { CALM, WORKING, DONE, WAITING, ASLEEP }
 
     /** What the home screen widget shows. [progress] is 0..100, or -1 when there is no step list. */
-    data class WidgetSummary(val title: String, val detail: String, val progress: Int, val pose: Pose)
+    data class WidgetSummary(
+        val title: String, val detail: String, val progress: Int, val pose: Pose,
+        /** Said in a word beside the Copy button; with no address there is nothing to copy. */
+        val address: AddressState = AddressState.NONE,
+    )
 
     fun widgetSummary(
+        online: Boolean, presence: Presence, tasks: List<AgentTask>, message: String, unread: Int, newReplies: Int,
+        address: AddressState = AddressState.NONE,
+    ): WidgetSummary = widgetWords(online, presence, tasks, message, unread, newReplies).copy(address = address)
+
+    private fun widgetWords(
         online: Boolean, presence: Presence, tasks: List<AgentTask>, message: String, unread: Int, newReplies: Int,
     ): WidgetSummary {
         val replies = when (newReplies) { 0 -> ""; 1 -> "1 new reply"; else -> "$newReplies new replies" }

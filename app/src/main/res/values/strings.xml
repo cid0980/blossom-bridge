@@ -2,4 +2,8 @@
     <string name="widget_name">Agent status</string>
     <string name="widget_description">What your agent is doing now, its progress and new replies.</string>
     <string name="widget_portrait">Your assistant</string>
+    <string name="widget_copy">Copy</string>
+    <string name="widget_copy_description">Copy the connection for your agent</string>
+    <string name="widget_address_none">No address</string>
+    <string name="tile_name">Blossom Bridge</string>
 </resources>

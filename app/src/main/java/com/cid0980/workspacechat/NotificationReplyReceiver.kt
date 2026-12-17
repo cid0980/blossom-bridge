@@ -12,19 +12,21 @@ import android.widget.Toast
  */
 class NotificationReplyReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        // Each chat has its own notification; the answer goes to the chat that notification was about.
+        val chat = intent.getIntExtra(ChatService.EXTRA_CHAT, 0).coerceIn(0, 1)
         when (intent.action) {
-            ChatService.ACTION_MARK_READ -> ChatService.chatOpened(context)
+            ChatService.ACTION_MARK_READ -> ChatService.chatOpened(context, chat)
             ChatService.ACTION_REPLY -> {
                 val text = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(ChatService.KEY_REPLY_TEXT)
                     ?.toString()?.trim()?.take(2000).orEmpty()
-                if (text.isEmpty()) { ChatService.chatOpened(context); return }
+                if (text.isEmpty()) { ChatService.chatOpened(context, chat); return }
                 try {
-                    ChatService.sharedInbox(context).add("user", text)
-                    ChatService.repliedFromNotification(context, text)
+                    ChatService.sharedInbox(context, chat).add("user", text)
+                    ChatService.repliedFromNotification(context, text, chat)
                 } catch (_: Exception) {
                     // The inbox refused it (full). Say so, and clear the notification so its spinner stops.
                     Toast.makeText(context, "Could not send your reply. Open Blossom Bridge to try again.", Toast.LENGTH_LONG).show()
-                    ChatService.chatOpened(context)
+                    ChatService.chatOpened(context, chat)
                 }
             }
         }

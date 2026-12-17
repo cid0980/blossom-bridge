@@ -23,7 +23,7 @@ class AttachmentStore(private val context: Context) {
     }
 
     /** [unnamed] is the name used when the source does not give one, as a pasted picture often does not. */
-    fun save(uri: Uri, id: Long, unnamed: String = "attachment"): JSONObject {
+    fun save(uri: Uri, id: Long, unnamed: String = "attachment", chat: Int = 0): JSONObject {
         require(id > 0)
         val resolver = context.contentResolver
         var name = unnamed
@@ -48,16 +48,17 @@ class AttachmentStore(private val context: Context) {
             buffer.toByteArray()
         } ?: throw IllegalStateException("Cannot open attachment")
 
-        return store(id, name, mime, data)
+        return store(id, name, mime, data, chat)
     }
 
     /** Stores a picture an agent sent to the chat. It shares the user's attachment limits and shows up in Settings. */
-    fun saveBytes(name: String, mime: String, data: ByteArray): JSONObject {
+    fun saveBytes(name: String, mime: String, data: ByteArray, chat: Int = 0): JSONObject {
         require(data.size in 1..8_000_000) { "Picture exceeds 8 MB" }
-        return store(allocateId(), name, mime, data)
+        return store(allocateId(), name, mime, data, chat)
     }
 
-    private fun store(id: Long, name: String, mime: String, data: ByteArray): JSONObject {
+    /** [chat] is the conversation the attachment belongs to; the agent of the other one cannot read it. */
+    private fun store(id: Long, name: String, mime: String, data: ByteArray, chat: Int): JSONObject {
         synchronized(storageLock) {
             val existing = directory.listFiles()?.filter { it.extension == "bin" }.orEmpty()
             require(existing.size < 30 && existing.sumOf { it.length() } + data.size <= 100_000_000L) {
@@ -67,6 +68,7 @@ class AttachmentStore(private val context: Context) {
             val infoFile = File(directory, "$id.json")
             require(!bytesFile.exists() && !infoFile.exists()) { "Attachment ID already exists" }
             val meta = JSONObject().put("id", id).put("name", name).put("mime", mime).put("size", data.size)
+            if (chat != 0) meta.put("chat", chat)
             try {
                 bytesFile.writeBytes(data)
                 infoFile.writeText(meta.toString())
@@ -79,12 +81,16 @@ class AttachmentStore(private val context: Context) {
         }
     }
 
-    fun read(id: Long): JSONObject {
+    /** With [chat] given, an attachment of the other chat is answered exactly like one that does not exist. */
+    fun read(id: Long, chat: Int? = null): JSONObject {
         require(id > 0)
         val info = File(directory, "$id.json")
         val bytes = File(directory, "$id.bin")
         require(info.exists() && bytes.exists()) { "Attachment not found" }
-        return JSONObject(info.readText()).put("data_base64", Base64.encodeToString(bytes.readBytes(), Base64.NO_WRAP))
+        val meta = JSONObject(info.readText())
+        require(chat == null || meta.optInt("chat", 0) == chat) { "Attachment not found" }
+        meta.remove("chat")
+        return meta.put("data_base64", Base64.encodeToString(bytes.readBytes(), Base64.NO_WRAP))
     }
 
     private fun imageFile(id: Long): File? {

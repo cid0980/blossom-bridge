@@ -77,6 +77,11 @@ class MainActivity : Activity() {
     private val c by lazy { Palette(dark) }
     /** Replies are plain serif text on the page unless Settings asks for bubbles. */
     private val plainReplies by lazy { !getSharedPreferences("settings", MODE_PRIVATE).getBoolean(ChatUi.KEY_REPLY_BUBBLES, false) }
+    /** Small, Normal or Large, as chosen in Settings. Only the messages follow it. */
+    private val textChoice by lazy { getSharedPreferences("settings", MODE_PRIVATE).getString(ChatUi.KEY_TEXT_SIZE, null) }
+    private val textScale by lazy { ChatUi.textScale(textChoice) }
+    /** The chat this screen shows. It stays the same until the screen is built again for the other one. */
+    private var chat = 0
     /** The phone's storage, for delete requests. Tests put a folder of their own here. */
     internal var storage: PhoneStorage? = null
         get() = field ?: PhoneStorage(applicationContext).also { field = it }
@@ -85,6 +90,9 @@ class MainActivity : Activity() {
     private lateinit var title: TextView
     private lateinit var status: TextView
     private lateinit var statusDot: View
+    private lateinit var chatSwitch: LinearLayout
+    private val chatDots = arrayOfNulls<View>(2)
+    private var lastOtherUnseen = -1
     private lateinit var messages: LinearLayout
     private lateinit var content: LinearLayout
     private lateinit var typingRow: LinearLayout
@@ -128,7 +136,7 @@ class MainActivity : Activity() {
     private var listWasShown: Boolean? = null
     private var turnChevron = false
     private var lastNotice = ChatUi.Notice.NONE
-    private var lastNoticePending = false
+    private var lastNoticeDetail = ""
     private var offlineSince = 0L
     private val searchHits = ArrayList<Row>()
     private var searchIndex = -1
@@ -197,23 +205,27 @@ class MainActivity : Activity() {
     private val tick = object : Runnable {
         override fun run() {
             val now = System.currentTimeMillis()
-            val online = ChatService.url != null
-            val inbox = ChatService.sharedInbox(this@MainActivity)
+            // The second route counts: while it is open the agent can reach the bridge through it.
+            val standIn = ChatService.secondUrl != null && (ChatService.url == null || ChatService.addressPending)
+            val online = ChatService.url != null || standIn
+            val inbox = ChatService.sharedInbox(this@MainActivity, chat)
             val unread = inbox.pending()
             val lastSeen = ChatService.lastAgentSeenMs
             val presence = ChatUi.presence(now, lastSeen, ChatService.agentState)
             val present = presence == ChatUi.Presence.WORKING || presence == ChatUi.Presence.LISTENING
             // A new address that does not answer yet says so instead of talking about an agent that cannot be there.
-            val pending = online && ChatService.addressPending
+            val pending = ChatService.url != null && ChatService.addressPending && !standIn
             setText(status, if (pending) ChatService.state else ChatUi.headerStatus(online, ChatService.state, presence, now, lastSeen, unread))
             val dotColor = if (!online) Color.rgb(214, 200, 205) else if (present) Color.rgb(127, 224, 174) else Color.rgb(240, 196, 110)
             if (dotColor != lastDotColor) { lastDotColor = dotColor; statusDot.background = oval(dotColor) }
             if (online) offlineSince = 0L else if (offlineSince == 0L) offlineSince = now
             val settings = getSharedPreferences("settings", MODE_PRIVATE)
-            renderNotice(ChatUi.notice(
-                ChatUi.addressChanged(ChatService.url, ChatService.agentUrl(this@MainActivity), settings.getString("dismissed_url", null)),
-                online, now - offlineSince, present, unread,
-            ))
+            // An agent that is here through the second route already has a connection that works.
+            val changed = !(standIn && present) && ChatUi.addressChanged(
+                ChatService.url, ChatService.agentUrl(this@MainActivity, chat), settings.getString(ChatUi.chatKey("dismissed_url", chat), null),
+            )
+            renderNotice(ChatUi.notice(changed, online, now - offlineSince, present, unread))
+            showOtherChat(ChatService.sides[1 - chat].unseenCount)
             if (inbox.revision != lastRevision) {
                 lastRevision = inbox.revision; render(inbox)
             }
@@ -225,6 +237,10 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ChatService.loadChat(this)
+        // A reply notification opens the chat it belongs to. The request is used once, so a later switch is not undone.
+        chatAsked(intent)?.let { if (it != ChatService.current) ChatService.showChat(this, it) }
+        chat = ChatService.current
         tasksExpanded = getSharedPreferences("settings", MODE_PRIVATE).getBoolean("steps_open", false)
         window.navigationBarColor = c.canvasEnd
         val root = col().apply {
@@ -233,7 +249,7 @@ class MainActivity : Activity() {
         root.addView(buildHeader(), LinearLayout.LayoutParams(-1, dp(HEADER_DP)))
         root.addView(buildSearchBar(), LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), dp(8), dp(12), 0) })
 
-        val chat = FrameLayout(this)
+        val chatArea = FrameLayout(this)
         scroll = ScrollView(this).apply { clipToPadding = false; isFillViewport = true }
         content = col().apply { setPadding(dp(12), dp(14), dp(12), dp(8)) }
         messages = col()
@@ -241,14 +257,14 @@ class MainActivity : Activity() {
         typingRow = buildTypingRow()
         content.addView(typingRow, LinearLayout.LayoutParams(-1, -2))
         scroll.addView(content)
-        chat.addView(scroll, FrameLayout.LayoutParams(-1, -1))
+        chatArea.addView(scroll, FrameLayout.LayoutParams(-1, -1))
         jump = label("Jump to latest", 13f, c.accent, true).apply {
             background = bg(c.surface, 18, true); elevation = dp(3).toFloat()
             setPadding(dp(16), dp(8), dp(16), dp(8)); visibility = View.GONE
             setOnClickListener { unseenReplies = 0; glideToEnd() }
         }
-        chat.addView(jump, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(10) })
-        root.addView(chat, LinearLayout.LayoutParams(-1, 0, 1f))
+        chatArea.addView(jump, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(10) })
+        root.addView(chatArea, LinearLayout.LayoutParams(-1, 0, 1f))
         // Follow the newest message when content grows or the keyboard resizes the list,
         // unless the reader has scrolled away to read older messages.
         scroll.setOnScrollChangeListener { _, _, _, _, _ ->
@@ -284,11 +300,62 @@ class MainActivity : Activity() {
         }
         setContentView(root)
 
-        input.setText(getSharedPreferences("settings", MODE_PRIVATE).getString("draft", ""))
+        input.setText(getSharedPreferences("settings", MODE_PRIVATE).getString(ChatUi.chatKey("draft", chat), ""))
         input.setSelection(input.text.length)
         updateComposer()
         if (android.os.Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
         if (ChatService.state == "Stopped") startForegroundService(Intent(this, ChatService::class.java))
+    }
+
+    /** The chat a notification asked for, read once and then removed from the intent. */
+    private fun chatAsked(from: Intent?): Int? {
+        if (from == null || !from.hasExtra(ChatService.EXTRA_CHAT)) return null
+        val asked = from.getIntExtra(ChatService.EXTRA_CHAT, 0).coerceIn(0, 1)
+        from.removeExtra(ChatService.EXTRA_CHAT)
+        return asked
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        chatAsked(intent)?.let { switchChat(it) }
+    }
+
+    /** Puts the other chat on screen. What was typed stays with the chat it was typed in. */
+    internal fun switchChat(to: Int) {
+        if (to == chat || isDestroyed) return
+        saveDraft()
+        ChatService.showChat(this, to)
+        recreate()
+    }
+
+    /** Chat 1 and Chat 2 at the top of the banner. Each has its own messages, steps and token. */
+    private fun buildChatSwitch(): View {
+        chatSwitch = row().apply { background = bg(Color.argb(if (dark) 120 else 96, 0, 0, 0), 18); setPadding(dp(2), dp(2), dp(2), dp(2)) }
+        for (index in 0..1) {
+            val selected = index == chat
+            val part = row().apply {
+                gravity = Gravity.CENTER; minimumHeight = dp(32); setPadding(dp(13), 0, dp(13), 0)
+                if (selected) background = bg(Color.argb(238, 255, 255, 255), 16)
+                isSelected = selected
+                contentDescription = ChatUi.chatSwitchWords(index, selected, false)
+                setOnClickListener { switchChat(index) }
+            }
+            part.addView(label(ChatUi.chatName(index), 12.5f, if (selected) Color.rgb(56, 26, 36) else Color.WHITE, true).apply { includeFontPadding = false })
+            // A dot says that the chat that is not on screen has replies that were not seen yet.
+            val dot = View(this).apply { background = oval(Color.rgb(255, 176, 196)); visibility = View.GONE }
+            part.addView(dot, LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginStart = dp(6) })
+            chatDots[index] = dot
+            chatSwitch.addView(part, LinearLayout.LayoutParams(-2, -2))
+        }
+        return chatSwitch
+    }
+
+    private fun showOtherChat(unseen: Int) {
+        if (unseen == lastOtherUnseen) return
+        lastOtherUnseen = unseen
+        val other = 1 - chat
+        chatDots[other]?.let { show(it, unseen > 0) }
+        chatSwitch.getChildAt(other).contentDescription = ChatUi.chatSwitchWords(other, false, unseen > 0)
     }
 
     private fun buildHeader(): View {
@@ -350,6 +417,7 @@ class MainActivity : Activity() {
         bar.addView(icon(IconDrawable.Kind.MENU, Color.WHITE, "Menu").apply { setOnClickListener { showMenu(it) } },
             LinearLayout.LayoutParams(dp(48), dp(44)))
         header.addView(bar, FrameLayout.LayoutParams(-1, -1))
+        header.addView(buildChatSwitch(), FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { topMargin = dp(12); marginEnd = dp(12) })
         return header
     }
 
@@ -470,6 +538,8 @@ class MainActivity : Activity() {
         if (on == compact || isDestroyed) return
         compact = on
         header.layoutParams = header.layoutParams.apply { height = dp(if (on) HEADER_COMPACT_DP else HEADER_DP) }
+        // The short banner has room for the title and the menu only.
+        show(chatSwitch, !on)
         // Force the task bar to redraw without its step list (or with it again).
         val key = lastTaskKey
         lastTaskKey = ""
@@ -566,7 +636,7 @@ class MainActivity : Activity() {
 
     private fun saveEdit(edit: Edit, text: String) {
         try {
-            val inbox = ChatService.sharedInbox(this)
+            val inbox = ChatService.sharedInbox(this, chat)
             val changed = inbox.edit(edit.id, text).getString("text") != edit.text
             endEdit()
             input.requestFocus()
@@ -603,7 +673,7 @@ class MainActivity : Activity() {
         }
         card.addView(label("Select text", 18f, c.ink, true).apply { setPadding(edge, 0, edge, dp(4)) })
         card.addView(label("Hold a word, then drag the handles.", 12.5f, c.muted).apply { setPadding(edge, 0, edge, dp(10)) })
-        val body = label(text, 15.5f).apply {
+        val body = label(text, 15.5f * textScale).apply {
             setLineSpacing(0f, 1.2f); setPadding(edge, dp(4), edge, dp(8))
             setTextIsSelectable(true); highlightColor = tint(c.accent, 90)
             contentDescription = "Message text"
@@ -735,10 +805,14 @@ class MainActivity : Activity() {
             contentDescription = "Your assistant greeting you among cherry blossoms"
         }, LinearLayout.LayoutParams(-1, dp(300)))
         val copy = col().apply { setPadding(dp(18), dp(12), dp(18), dp(18)) }
-        copy.addView(label("A little space to create together", 19f).apply { typeface = Typeface.SERIF })
-        copy.addView(label("Send a message while your agent works. Your chat stays here; when Arena finishes a turn, say ‘resume’ there to continue.", 14f, c.muted).apply {
+        copy.addView(label(if (chat == 0) "A little space to create together" else "A second conversation", 19f).apply { typeface = Typeface.SERIF })
+        copy.addView(label(if (chat == 0) "Send a message while your agent works. Your chat stays here; when Arena finishes a turn, say ‘resume’ there to continue." else ChatUi.CHAT_2_WELCOME, 14f, c.muted).apply {
             setPadding(0, dp(7), 0, 0); setLineSpacing(0f, 1.15f)
         })
+        if (chat == 1) copy.addView(label("Copy Chat 2 connection", 14f, c.onAccent, true).apply {
+            background = bg(c.accent, 18); gravity = Gravity.CENTER; minHeight = dp(44)
+            setOnClickListener { copyConnection() }
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
         card.addView(copy)
         return card
     }
@@ -771,7 +845,7 @@ class MainActivity : Activity() {
     private class Parts(val hold: View.OnLongClickListener, val searchable: ArrayList<TextView> = ArrayList())
 
     /** One paragraph or list line of a reply, with bold and inline code applied and links tappable. */
-    private fun richLine(spans: List<RichText.Span>, parts: Parts) = label("", 15.5f).apply {
+    private fun richLine(spans: List<RichText.Span>, parts: Parts) = label("", 15.5f * textScale).apply {
         val styled = SpannableStringBuilder()
         spans.forEach { span ->
             val start = styled.length
@@ -784,7 +858,7 @@ class MainActivity : Activity() {
             }
         }
         setLineSpacing(0f, 1.2f); setLinkTextColor(c.link)
-        if (plainReplies) { typeface = Typeface.SERIF; textSize = 16f; setLineSpacing(0f, 1.25f) }
+        if (plainReplies) { typeface = Typeface.SERIF; textSize = 16f * textScale; setLineSpacing(0f, 1.25f) }
         ChatUi.setLinkedText(this, styled)
         setOnLongClickListener(parts.hold)
         parts.searchable += this
@@ -800,7 +874,7 @@ class MainActivity : Activity() {
             setOnClickListener { copy(block.code, "Code copied") }
         })
         box.addView(head, LinearLayout.LayoutParams(-1, -2))
-        val code = label(block.code, 12.5f, c.codeInk).apply {
+        val code = label(block.code, 12.5f * textScale, c.codeInk).apply {
             typeface = Typeface.MONOSPACE; setLineSpacing(0f, 1.15f)
             setPadding(dp(12), dp(9), dp(14), dp(11)); setTextIsSelectable(false)
         }
@@ -819,7 +893,7 @@ class MainActivity : Activity() {
                 is RichText.Paragraph -> richLine(block.spans, parts)
                 is RichText.Item -> row().apply {
                     gravity = Gravity.TOP
-                    addView(label(block.marker, if (plainReplies) 16f else 15.5f, c.accent, true).apply {
+                    addView(label(block.marker, (if (plainReplies) 16f else 15.5f) * textScale, c.accent, true).apply {
                         minWidth = dp(22); setLineSpacing(0f, if (plainReplies) 1.25f else 1.2f)
                     })
                     addView(richLine(block.spans, parts))
@@ -966,7 +1040,7 @@ class MainActivity : Activity() {
                     requestId, delete, gone.count { it.getString("type") == "file" }, gone.count { it.getString("type") == "folder" },
                     result.optLong("freed_bytes"), left,
                 )
-                ChatService.sharedInbox(context).add("user", text.take(1900), fixed = true)
+                ChatService.sharedInbox(context, chat).add("user", text.take(1900), fixed = true)
                 null
             } catch (e: Exception) {
                 e.message ?: "Could not delete"
@@ -976,7 +1050,7 @@ class MainActivity : Activity() {
                 if (problem != null) Toast.makeText(this, problem, Toast.LENGTH_LONG).show()
                 done()
                 stickToBottom = true
-                val inbox = ChatService.sharedInbox(this)
+                val inbox = ChatService.sharedInbox(this, chat)
                 lastRevision = inbox.revision
                 render(inbox)
             }
@@ -1033,7 +1107,7 @@ class MainActivity : Activity() {
             Style.USER -> {
                 bubble.setPadding(dp(14), dp(9), dp(14), dp(10))
                 if (quote != null) bubble.addView(quoteBlock(quote, true), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(7) })
-                bubble.addView(label("", 15.5f, c.onBubble).apply {
+                bubble.addView(label("", 15.5f * textScale, c.onBubble).apply {
                     setLineSpacing(0f, 1.15f); setLinkTextColor(c.onBubble)
                     ChatUi.setLinkedText(this, text); setOnLongClickListener(parts.hold)
                     parts.searchable += this
@@ -1151,9 +1225,10 @@ class MainActivity : Activity() {
 
     /** The card above the typing box: the bridge got a new address, the bridge is offline, or nobody is listening. */
     private fun renderNotice(kind: ChatUi.Notice) {
-        val pending = ChatService.addressPending
-        if (kind == lastNotice && pending == lastNoticePending) return
-        lastNotice = kind; lastNoticePending = pending
+        val standIn = ChatService.secondUrl != null && (ChatService.url == null || ChatService.addressPending)
+        val detail = ChatUi.addressCardDetail(ChatService.addressPending, standIn)
+        if (kind == lastNotice && detail == lastNoticeDetail) return
+        lastNotice = kind; lastNoticeDetail = detail
         notice.removeAllViews()
         show(notice, kind != ChatUi.Notice.NONE)
         val head = row().apply { setPadding(dp(8), dp(8), dp(4), dp(8)) }
@@ -1165,11 +1240,11 @@ class MainActivity : Activity() {
         when (kind) {
             ChatUi.Notice.ADDRESS -> {
                 head.addView(picture(R.drawable.character_waiting, 14, "Assistant waiting"), LinearLayout.LayoutParams(dp(44), dp(44)))
-                head.addView(words("The bridge has a new address", ChatUi.addressCardDetail(pending)),
+                head.addView(words("The bridge has a new address", detail),
                     LinearLayout.LayoutParams(0, -2, 1f))
                 head.addView(icon(IconDrawable.Kind.CLOSE, c.muted, "Hide this card").apply {
                     setOnClickListener {
-                        getSharedPreferences("settings", MODE_PRIVATE).edit().putString("dismissed_url", ChatService.url).apply()
+                        getSharedPreferences("settings", MODE_PRIVATE).edit().putString(ChatUi.chatKey("dismissed_url", chat), ChatService.url).apply()
                         renderNotice(ChatUi.Notice.NONE)
                     }
                 }, LinearLayout.LayoutParams(dp(40), dp(40)))
@@ -1195,19 +1270,10 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Copies the current address and token for pasting into Arena. Android is told not to show them in clipboard previews. */
+    /** Copies the address and the token of this chat for pasting into Arena. Neither is shown on screen. */
     private fun copyConnection() {
-        val url = ChatService.url
-        val token = getSharedPreferences("settings", MODE_PRIVATE).getString("token", null)
-        if (url == null || token == null) { Toast.makeText(this, "Bridge not connected yet", Toast.LENGTH_SHORT).show(); return }
-        val clip = ClipData.newPlainText(
-            "Blossom Bridge connection",
-            "The Blossom Bridge address changed. Use this connection from now on.\n" +
-                (if (ChatService.addressPending) ChatUi.NOT_LIVE_NOTE + "\n" else "") + "URL: $url\nToken: $token",
-        )
-        clip.description.extras = android.os.PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
-        (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(clip)
-        Toast.makeText(this, "Connection copied. Paste it in Arena, then clear the clipboard.", Toast.LENGTH_LONG).show()
+        val copied = Connection.copy(this, changed = true)
+        Toast.makeText(this, if (copied) Connection.copiedWords(this) else "Bridge not connected yet", if (copied) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
     }
 
     private fun buildSearchBar(): View {
@@ -1498,7 +1564,7 @@ class MainActivity : Activity() {
 
     /** Saves one message from you, optionally as an answer to an earlier message, and shows it at once. */
     private fun post(text: String, replyTo: Long): Boolean = try {
-        val inbox = ChatService.sharedInbox(this)
+        val inbox = ChatService.sharedInbox(this, chat)
         // A quoted message can have been trimmed from a full inbox in the meantime; the answer is still sent.
         inbox.add("user", text, urgentOn, replyTo = if (rows.any { it.id == replyTo }) replyTo else 0L)
         urgentOn = false
@@ -1524,7 +1590,7 @@ class MainActivity : Activity() {
         saveDraft()
     }
     private fun saveDraft() {
-        getSharedPreferences("settings", MODE_PRIVATE).edit().putString("draft", editing?.draft ?: input.text.toString()).apply()
+        getSharedPreferences("settings", MODE_PRIVATE).edit().putString(ChatUi.chatKey("draft", chat), editing?.draft ?: input.text.toString()).apply()
     }
 
     private fun clipboard() = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -1551,14 +1617,15 @@ class MainActivity : Activity() {
             var attached = 0
             var problem: String? = null
             try {
-                val inbox = ChatService.sharedInbox(this)
+                val inbox = ChatService.sharedInbox(this, chat)
                 val store = AttachmentStore(this)
+                val chat = chat
                 for (uri in uris) {
                     try {
                         require(!pictureOnly || contentResolver.getType(uri)?.startsWith("image/") == true) { "that is not a picture" }
                         // Allocate and save before announcing it in the inbox.
                         val attachmentId = store.allocateId()
-                        val meta = store.save(uri, attachmentId, if (pictureOnly) "pasted-picture" else "attachment")
+                        val meta = store.save(uri, attachmentId, if (pictureOnly) "pasted-picture" else "attachment", chat)
                         try {
                             val text = "Attachment: ${meta.getString("name")} (${meta.getInt("size")} bytes). Download with GET /attachments/read?id=$attachmentId"
                             inbox.add("user", text)
@@ -1597,9 +1664,11 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         val settings = getSharedPreferences("settings", MODE_PRIVATE)
-        if (settings.getBoolean("dark", false) != dark || settings.getBoolean(ChatUi.KEY_REPLY_BUBBLES, false) == plainReplies) { recreate(); return }
+        val stale = settings.getBoolean("dark", false) != dark || settings.getBoolean(ChatUi.KEY_REPLY_BUBBLES, false) == plainReplies ||
+            settings.getString(ChatUi.KEY_TEXT_SIZE, null) != textChoice || chat != ChatService.current
+        if (stale) { recreate(); return }
         ChatService.chatVisible = true
-        ChatService.chatOpened(this)
+        ChatService.chatOpened(this, chat)
         offlineSince = 0L
         handler.post(tick)
     }

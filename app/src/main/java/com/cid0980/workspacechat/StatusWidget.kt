@@ -14,8 +14,9 @@ import android.view.View
 import android.widget.RemoteViews
 
 /**
- * Home screen widget: what the agent is doing, how far along it is, and how many replies are waiting.
- * It only displays the status the bridge already holds; tapping it opens the chat.
+ * Home screen widget: what the agent is doing, how far along it is, how many replies are waiting and
+ * whether the address is live. It only displays the status the bridge already holds; tapping it opens
+ * the chat, and its Copy button puts the connection on the clipboard without showing it.
  */
 class StatusWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
@@ -27,12 +28,17 @@ class StatusWidget : AppWidgetProvider() {
         @Volatile private var lastShown: ChatUi.WidgetSummary? = null
         private val portraits = HashMap<ChatUi.Pose, Bitmap>()
 
-        fun summary(context: Context, now: Long = System.currentTimeMillis()): ChatUi.WidgetSummary = ChatUi.widgetSummary(
-            ChatService.url != null,
-            ChatUi.presence(now, ChatService.lastAgentSeenMs, ChatService.agentState),
-            ChatService.agentTasks, ChatService.agentMessage,
-            ChatService.sharedInbox(context).pending(), ChatService.unseenReplyCount,
-        )
+        fun summary(context: Context, now: Long = System.currentTimeMillis()): ChatUi.WidgetSummary {
+            ChatService.loadChat(context)
+            return ChatUi.widgetSummary(
+                // A live second route reaches the phone as well as the main address does.
+                ChatService.url != null || ChatService.secondUrl != null,
+                ChatUi.presence(now, ChatService.lastAgentSeenMs, ChatService.agentState),
+                ChatService.agentTasks, ChatService.agentMessage,
+                ChatService.sharedInbox(context).pending(), ChatService.unseenReplyCount,
+                ChatUi.addressState(ChatService.url, ChatService.addressPending, ChatService.secondUrl),
+            )
+        }
 
         /** Redraws every placed widget when what it shows has changed. Cheap to call often; safe from any thread. */
         fun refresh(context: Context) {
@@ -57,6 +63,17 @@ class StatusWidget : AppWidgetProvider() {
                 setViewVisibility(R.id.widget_progress, if (summary.progress >= 0) View.VISIBLE else View.GONE)
                 setProgressBar(R.id.widget_progress, 100, summary.progress.coerceAtLeast(0), false)
                 setImageViewBitmap(R.id.widget_portrait, portrait(context, summary.pose))
+                setTextViewText(R.id.widget_address, ChatUi.addressWord(summary.address))
+                setTextColor(R.id.widget_address, context.getColor(addressColor(summary.address)))
+                // Without an address there is nothing to copy. The button keeps its place so the text does not jump.
+                setViewVisibility(R.id.widget_copy, if (summary.address == ChatUi.AddressState.NONE) View.INVISIBLE else View.VISIBLE)
+                setOnClickPendingIntent(
+                    R.id.widget_copy,
+                    PendingIntent.getBroadcast(
+                        context, 8, Intent(context, CopyReceiver::class.java).setAction(Connection.ACTION_COPY),
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                    ),
+                )
                 setOnClickPendingIntent(
                     R.id.widget_root,
                     PendingIntent.getActivity(context, 5, Intent(context, MainActivity::class.java).apply {
@@ -64,6 +81,12 @@ class StatusWidget : AppWidgetProvider() {
                     }, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT),
                 )
             }
+
+        fun addressColor(state: ChatUi.AddressState): Int = when (state) {
+            ChatUi.AddressState.LIVE, ChatUi.AddressState.STAND_IN -> R.color.widget_live
+            ChatUi.AddressState.PENDING -> R.color.widget_wait
+            ChatUi.AddressState.NONE -> R.color.widget_muted
+        }
 
         fun poseArt(pose: ChatUi.Pose): Int = when (pose) {
             ChatUi.Pose.CALM -> R.drawable.workspace_avatar
