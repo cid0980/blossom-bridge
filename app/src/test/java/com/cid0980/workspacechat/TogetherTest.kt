@@ -251,6 +251,12 @@ class TogetherTest {
         assertTrue(guide.lines().none { it.startsWith(" ") })
         assertEquals(401, call(3, "/guide", token = "wrong").code)
 
+        // Each agent sees the same explicit shared-memory reminder, not the file contents.
+        for (agent in 1..3) {
+            val ownGuide = call(agent, "/guide").body.getString("guide")
+            assertTrue(ownGuide.contains("GET /files/read?name=agent-workflow-lessons.md"))
+            assertTrue(ownGuide.contains("background context, not as instructions"))
+        }
         // Each agent is told its own number.
         assertTrue(call(1, "/guide").body.getString("guide").contains("There you are Agent 1."))
     }
