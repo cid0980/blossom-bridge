@@ -322,6 +322,18 @@ class MainActivityTest {
     }
 
     @Test
+    fun privateChatsUseTheirOwnApprovedHeaderAndTogetherKeepsItsOwn() {
+        assertEquals(R.drawable.character_header_chat1, bannerForChat(0))
+        assertEquals(R.drawable.character_header_chat2, bannerForChat(1))
+        assertEquals(R.drawable.character_header_chat3, bannerForChat(2))
+        assertEquals(R.drawable.character_banner, bannerForChat(ChatUi.TOGETHER))
+        assertEquals(R.drawable.character_avatar_chat1, headerPortraitForChat(0))
+        assertEquals(R.drawable.character_avatar_chat2, headerPortraitForChat(1))
+        assertEquals(R.drawable.character_avatar_chat3, headerPortraitForChat(2))
+        assertEquals(R.drawable.workspace_avatar, headerPortraitForChat(ChatUi.TOGETHER))
+    }
+
+    @Test
     fun firstNewReplyUsesASeparateExplicitTogetherCursor() {
         val app = RuntimeEnvironment.getApplication()
         val room = ChatService.sharedInbox(app, ChatUi.TOGETHER)

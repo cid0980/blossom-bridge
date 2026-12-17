@@ -62,6 +62,7 @@ class SettingsActivity : Activity() {
     private var questionRow: Line? = null
     private var checking = false
     private var updateDetail: TextView? = null
+    private var updateIllustration: ImageView? = null
     private var updateLastState: UpdateDownloadProgress.State? = null
     private var secondRow: Line? = null
     private var guardDetail: TextView? = null
@@ -268,6 +269,7 @@ class SettingsActivity : Activity() {
             if (page == UPDATES) {
                 val latest = UpdateDownloadProgress.current()
                 if (latest != updateLastState && latest.text.isNotEmpty()) updateDetail?.text = latest.text
+                updateIllustration?.visibility = if (latest.running) View.VISIBLE else View.GONE
                 updateLastState = latest
             }
             handler.removeCallbacks(this); handler.postDelayed(this, 1000)
@@ -772,6 +774,15 @@ class SettingsActivity : Activity() {
         updateDetail = check.detail
         updateLastState = UpdateDownloadProgress.current()
         updateLastState?.takeIf { it.text.isNotEmpty() }?.let { check.detail.text = it.text }
+        val illustration = ImageView(this).apply {
+            setImageResource(R.drawable.character_update_download)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = "Assistant working on the update"
+            visibility = if (updateLastState?.running == true) View.VISIBLE else View.GONE
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        updateIllustration = illustration
+        group!!.addView(illustration, LinearLayout.LayoutParams(-1, dp(160)))
         caption("Downloads the signed release from GitHub. Progress appears here and in a notification when allowed. Android may stop the download if it closes the app. You confirm the installation on this phone.")
 
         section()

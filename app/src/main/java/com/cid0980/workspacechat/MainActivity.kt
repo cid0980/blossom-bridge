@@ -36,6 +36,22 @@ import java.text.SimpleDateFormat
 import java.util.*
 import java.util.concurrent.Executors
 
+/** Each private chat has an approved illustration; Together keeps the original shared banner. */
+internal fun bannerForChat(chat: Int): Int = when (chat) {
+    0 -> R.drawable.character_header_chat1
+    1 -> R.drawable.character_header_chat2
+    2 -> R.drawable.character_header_chat3
+    else -> R.drawable.character_banner
+}
+
+/** The small header portrait follows the same chat identity; message avatars stay unchanged. */
+internal fun headerPortraitForChat(chat: Int): Int = when (chat) {
+    0 -> R.drawable.character_avatar_chat1
+    1 -> R.drawable.character_avatar_chat2
+    2 -> R.drawable.character_avatar_chat3
+    else -> R.drawable.workspace_avatar
+}
+
 /**
  * Chat-first screen in the Blossom look: a picture banner on top, replies in white bubbles, your
  * messages in rose, the agent's task bar just above the typing box. Messages can be answered one by
@@ -216,8 +232,8 @@ class MainActivity : Activity() {
         contentDescription = description
     }
     /** Round portrait with a thin ring, used in the banner and beside replies. */
-    private fun portrait(ring: Int, ringDp: Int, description: String?) = View(this).apply {
-        background = PortraitDrawable(avatarArt, ring, dp(ringDp).toFloat())
+    private fun portrait(ring: Int, ringDp: Int, description: String?, art: Bitmap = avatarArt) = View(this).apply {
+        background = PortraitDrawable(art, ring, dp(ringDp).toFloat())
         if (description == null) importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO else contentDescription = description
     }
     /** Pictures ship at full size; decode them near the size they are shown at. */
@@ -495,7 +511,7 @@ class MainActivity : Activity() {
             clipToOutline = true
             setBackgroundColor(c.header)
         }
-        val art = decode(R.drawable.character_banner, resources.displayMetrics.widthPixels)
+        val art = decode(bannerForChat(chat), resources.displayMetrics.widthPixels)
         header.addView(FocusCropImage(this, .5f, BANNER_FOCUS_Y).apply {
             setImageBitmap(art)
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -523,7 +539,7 @@ class MainActivity : Activity() {
         }, FrameLayout.LayoutParams(-1, dp(76), Gravity.BOTTOM))
 
         val bar = row().apply { gravity = Gravity.BOTTOM; setPadding(dp(14), 0, dp(2), dp(9)) }
-        bar.addView(portrait(Color.WHITE, 2, "Workspace assistant avatar"), LinearLayout.LayoutParams(dp(44), dp(44)))
+        bar.addView(portrait(Color.WHITE, 2, "Workspace assistant avatar", decode(headerPortraitForChat(chat), dp(44))), LinearLayout.LayoutParams(dp(44), dp(44)))
         val titles = col().apply { setPadding(dp(11), 0, 0, 0) }
         title = label("Blossom Bridge", 18f, Color.WHITE, true).apply {
             includeFontPadding = false
@@ -1498,7 +1514,7 @@ class MainActivity : Activity() {
                 }, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(10), 0, dp(10), dp(10)) })
             }
             ChatUi.Notice.OFFLINE -> {
-                head.addView(picture(R.drawable.character_offline, 14, "Assistant asleep"), LinearLayout.LayoutParams(dp(44), dp(44)))
+                head.addView(picture(R.drawable.character_connection_help, 14, "Assistant offering connection help"), LinearLayout.LayoutParams(dp(44), dp(44)))
                 head.addView(words("The bridge is offline", detail),
                     LinearLayout.LayoutParams(0, -2, 1f))
                 notice.addView(head)
@@ -1874,9 +1890,9 @@ class MainActivity : Activity() {
         val panel = col().apply { background = bg(c.surface, 18, true); elevation = dp(2).toFloat(); clipToOutline = true }
         val head = row().apply { setPadding(dp(10), dp(8), dp(6), dp(8)) }
         if (tasks.isNotEmpty() && headline.label == "DONE") {
-            // Every step is finished: she puts the pen down and waves.
+            // Every step is finished: show the approved completion illustration.
             lastProgress = 1f
-            head.addView(picture(R.drawable.character_done, 21, "All steps finished"), LinearLayout.LayoutParams(dp(42), dp(42)))
+            head.addView(picture(R.drawable.character_task_completed, 21, "All steps finished"), LinearLayout.LayoutParams(dp(42), dp(42)))
         } else if (tasks.isNotEmpty()) {
             val share = done / tasks.size.toFloat()
             val active = if (tasks.any { it.state == "active" }) 1f / tasks.size else 0f

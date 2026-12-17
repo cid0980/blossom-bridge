@@ -347,6 +347,7 @@ class SettingsActivityTest {
             UpdateDownloadProgress.report(25, 100)
             val root = open(SettingsActivity.UPDATES)
             assertNotNull(text(root, "Downloading update: 25%"))
+            assertNotNull(find(root) { it.contentDescription == "Assistant working on the update" && it.visibility == View.VISIBLE })
             UpdateDownloadProgress.report(50, 100)
             pass()
             assertNotNull(text(root, "Downloading update: 50%"))
