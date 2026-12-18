@@ -11,8 +11,8 @@ Replace `https://YOUR-APP-ADDRESS` below with the address from your deployment
 ## iPhone (Safari)
 
 1. Open `https://YOUR-APP-ADDRESS` in **Safari**.
-2. First time only: tap **Create passkey**, enter the one-time setup code you created
-   privately during deployment, then approve with Face ID. The passkey is saved in
+2. First time only: enter the one-time setup code you created
+   privately during deployment, tap **Create passkey**, then approve with Face ID. The passkey is saved in
    your iCloud Keychain, so your other Apple devices can use it too.
 3. Tap the **Share** button, then **Add to Home Screen**, then **Add**.
 4. Open it from the Home Screen icon. Later sign-ins: tap **Sign in with passkey** and use Face ID.
