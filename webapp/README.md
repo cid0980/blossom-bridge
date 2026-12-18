@@ -75,10 +75,6 @@ npm test
 npm run typecheck
 ```
 
-Tests print a notice that `@cloudflare/vitest-pool-workers` was renamed to
-`@cloudflare/vitest-plugin` and will get no more updates. It still works; switching is a
-follow-up (Cloudflare offers `npx @cloudflare/codemods vitest:pool-workers-to-vitest-plugin`).
-
 ## Free-plan budget (checked 2026-12-18 against Cloudflare docs)
 
 Workers Free: 100,000 requests/day, 10 ms CPU per request, 50 D1 queries per invocation.
