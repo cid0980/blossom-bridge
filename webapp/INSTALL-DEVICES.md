@@ -31,7 +31,7 @@ Notes:
   right of the address bar (or menu > **Cast, save and share > Install page as app**).
 - Your iCloud Keychain passkey from the iPhone works in Safari. In Chrome you can
   use it by choosing "Use a phone or tablet" and scanning the QR code with your
-  iPhone, or add a separate passkey for this Mac from the app's settings.
+  iPhone, or add a separate passkey for this Mac: **Settings** > **Add a passkey on this device**.
 
 ## Ubuntu
 
@@ -40,11 +40,12 @@ Notes:
 - Linux has no built-in passkey store that syncs with Apple. Sign in with
   **"Use a phone or tablet"** and scan the QR code with your iPhone (Bluetooth must
   be on for both), or use a hardware security key. Once signed in, you can add this
-  device's own passkey from the app's settings if your browser supports it.
+  device's own passkey with **Settings** > **Add a passkey on this device**, if your
+  browser supports it.
 
 ## Lost devices
 
-- Sign out on all devices and remove a lost device's passkey from the app's
-  settings on another signed-in device.
+- On another signed-in device, open **Settings**: tap **Remove** next to the lost
+  device's passkey, then **Sign out everywhere**. (Your only passkey can't be removed.)
 - If you lose every passkey, follow the recovery steps in `DEPLOY.md`: set a new
   one-time setup code privately with Wrangler and register again.
