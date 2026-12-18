@@ -707,7 +707,6 @@ function renderUrgent() {
 $("urgent-toggle").addEventListener("click", () => {
   state.urgent = !state.urgent;
   renderUrgent();
-  $("input").focus();
 });
 
 function renderReplying() {
@@ -765,7 +764,7 @@ async function send(t, replyTo, urgent = false) {
     pollSoon();
     return true;
   } catch (e) {
-    flash(e.body?.error === "too_long" ? "That message is too long (4000 characters at most)." : "Could not send. Check your connection.");
+    flash(e.body?.error === "too_long" ? "That message is too long (2000 characters at most)." : "Could not send. Check your connection.");
     return false;
   } finally {
     $("send").disabled = false;
@@ -880,10 +879,7 @@ function closePrompts() {
 }
 
 function promptError(e) {
-  const code = e?.body?.error;
-  if (code === "name_exists") return "That prompt name is already used.";
-  if (code === "prompt_limit") return "You can save at most 100 prompts.";
-  if (code === "too_long") return "That prompt is too long.";
+  if (e?.body?.error === "too_long") return "Use at most 80 characters for the name and 2000 for the prompt.";
   return "Could not save the prompt. Check your connection.";
 }
 
@@ -899,7 +895,13 @@ function renderPromptList() {
     const actions = document.createElement("div");
     actions.className = "prompt-actions";
     actions.append(button("Use", "", () => {
-      input.value = p.text;
+      const start = Math.max(0, Math.min(input.selectionStart, input.selectionEnd));
+      const end = Math.max(start, Math.max(input.selectionStart, input.selectionEnd));
+      if (input.value.length - (end - start) + p.text.length > 2000) {
+        flash("Not enough room in the message. Shorten it first.");
+        return;
+      }
+      input.setRangeText(p.text, start, end, "end");
       autosize();
       closePrompts();
       input.focus();

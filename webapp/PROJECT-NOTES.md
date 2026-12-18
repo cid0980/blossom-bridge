@@ -23,7 +23,9 @@ backend. The Android app in `app/` stays as it is.
   per address, unlike the Android app's global lock, so a stranger can't lock you out.
 - **Core chat parity:** urgent flags, room-scoped search, owner-wide saved prompts, combined
   private/Together listening and four Together replies per agent after each owner message.
-  Saved prompts are inserted into the draft and never sent automatically.
+  Saved prompts allow duplicate names, insert at the cursor and never send automatically.
+- **Reads and Activity:** Together reads are per agent and reset on edit. The owner-only cloud
+  Activity log holds 200 security/token events and has no agent read or clear route.
 - **Pictures/attachments:** not supported yet (text only). D1 rows max out at 2 MB,
   and R2 needs billing details, so this waits for an explicit decision.
 - **Quotas:** `chat/listen` polls D1 every 3 s for at most 25 s (the Free plan allows

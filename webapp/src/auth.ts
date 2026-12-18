@@ -5,6 +5,7 @@ import {
   verifyRegistrationResponse,
   type AuthenticatorTransport,
 } from "@simplewebauthn/server";
+import { addActivity } from "./activity";
 import { assertNotLocked, recordFailure } from "./ratelimit";
 import {
   Env,
@@ -201,6 +202,12 @@ export async function handleAuth(req: Request, env: Env, path: string): Promise<
     } else {
       await insert.run();
     }
+    await addActivity(
+      env,
+      "Security",
+      recovering ? "Recovery replaced passkeys" : "Passkey added",
+      recovering ? "Recovery replaced every old passkey and signed out old sessions." : `Device passkey added: ${name}`,
+    );
     const s = await newSession(env);
     return json({ ok: true, csrf: s.csrf }, 200, { "set-cookie": s.cookie });
   }
@@ -256,12 +263,14 @@ export async function handleAuth(req: Request, env: Env, path: string): Promise<
   if (path === "/api/auth/logout-all") {
     await requireSession(req, env);
     await env.DB.prepare("DELETE FROM sessions").run();
+    await addActivity(env, "Security", "Signed out everywhere", "Every browser session was ended.");
     return json({ ok: true }, 200, { "set-cookie": cookie(env, sessionCookieName(env), "", 0) });
   }
 
   if (path === "/api/auth/logout") {
     const s = await requireSession(req, env);
     await env.DB.prepare("DELETE FROM sessions WHERE id_hash = ?1").bind(s.idHash).run();
+    await addActivity(env, "Security", "Signed out this device", "One browser session was ended.");
     return json({ ok: true }, 200, { "set-cookie": cookie(env, sessionCookieName(env), "", 0) });
   }
 

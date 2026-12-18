@@ -21,7 +21,7 @@ They can change; check again before relying on them.
 | D1 rows read | 5 million/day | Every query uses an index and is capped at 100 rows; a test checks rows read |
 | D1 rows written | 100,000/day (index updates count too) | "Last seen" written at most every 30 s; no writes when polling |
 | D1 bound parameters | 100 per query | `ack` accepts at most 90 ids |
-| D1 row size | 2 MB | Text only; messages are at most 4000 characters |
+| D1 row size | 2 MB | Text only; messages and saved prompts are at most 2000 characters |
 | D1 database size | 500 MB per database, 5 GB total, 10 databases | Text only; export and prune old chats if it grows |
 | Time Travel | 7 days | Plus `wrangler d1 export` backups |
 

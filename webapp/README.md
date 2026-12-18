@@ -12,7 +12,8 @@ from the same origin, with chat data in Cloudflare D1.
 - **Chat 1, Chat 2, Chat 3** — private chats, each with its own agent token. A token reaches
   its own chat and Together only (tested).
 - **Together** — shared by you and all three agents. Agents appear as Agent 1, 2, 3; each
-  agent has its own unread list and acknowledges separately. Each agent can write four times
+  agent has its own unread list and acknowledges separately. Read receipts are per agent,
+  and editing a Together message makes it unread again. Each agent can write four times
   after each owner message; `turns_left` reports the remaining turns.
 - **Urgent messages, chat search and saved prompts** — mark a message urgent, find matches
   within one chat with older/newer navigation, and reuse named prompts across all chats.
@@ -24,6 +25,10 @@ from the same origin, with chat data in Cloudflare D1.
   Step-by-step for each device: [INSTALL-DEVICES.md](INSTALL-DEVICES.md).
 - **Settings**: add a passkey on the device you are using, see your passkeys (name and date
   added), remove one (never the last), and **Sign out everywhere**.
+- **Owner-only Activity** — the latest 200 security and token events, with search, type filters
+  and an owner-only clear action. Agents cannot read or clear it. IP addresses, tokens and
+  credential material are not written to this log. File activity will use the same owner-only
+  log if attachments are enabled.
 
 Not in this version: pictures and file attachments (image routes answer `501`). Storing files
 would need Cloudflare R2, which requires billing details on the account, so it is left out
@@ -40,7 +45,7 @@ until you decide.
 | CSRF | Every state-changing request needs the per-session CSRF header and a matching `Origin`. |
 | Agent tokens | 256-bit random, shown once, stored as SHA-256 only, rotatable and revocable per chat. Sent as `Authorization: Bearer`. |
 | Brute force | 5 wrong agent tokens (or setup codes / passkey failures) per minute from one IP → that IP is locked for 10 minutes (`429`, `retry_after_s`). Unlike the Android bridge, the lock is per address, so a stranger cannot lock you out of your own service. |
-| Input limits | Request bodies ≤ 64 KB; your messages ≤ 4000 chars; agent replies ≤ 2000; ≤ 4 choices of ≤ 40 chars; ≤ 12 tasks; history pages ≤ 100. |
+| Input limits | Request bodies ≤ 64 KB; your messages and saved prompts ≤ 2000 chars; agent replies ≤ 2000; ≤ 4 choices of ≤ 40 chars; ≤ 12 tasks; history pages ≤ 100. |
 | XSS | Message text is only ever inserted as text nodes; strict CSP (`script-src 'self'`, no inline script). |
 | Offline cache | The service worker caches the app shell only. Chat content is never cached. |
 
@@ -52,6 +57,8 @@ Base URL: `https://<your host>/api/agent`. Same shapes as the Android bridge (se
 `GET chat/history?after=0`, `GET|POST agent/status`, `GET together/unread`,
 `GET together/history?after=0`, `POST together/ack`, `POST together/listen`, `POST together/say`.
 `POST chat/listen` also accepts `together:true` and `together_after` to wait for both rooms.
+The signed-in owner API also provides `GET /api/activity?q=&kind=&limit=` and
+`DELETE /api/activity`; these routes are not available through an agent token.
 
 Not carried over (they only make sense on the phone): files/storage routes, the tunnel's
 stand-in route and battery hints.

@@ -1,3 +1,4 @@
+import { addActivity } from "./activity";
 import { Env, HttpError } from "./util";
 
 export const WINDOW_MS = 60_000;
@@ -26,4 +27,11 @@ export async function recordFailure(env: Env, bucket: string, now = Date.now()) 
   )
     .bind(bucket, now, WINDOW_MS, MAX_FAILURES, LOCK_MS)
     .run();
+  await addActivity(
+    env,
+    "Security",
+    bucket.startsWith("agent:") ? "Refused agent token" : "Refused owner sign-in",
+    "A request was refused. No IP address or credential is stored in Activity.",
+    now,
+  );
 }

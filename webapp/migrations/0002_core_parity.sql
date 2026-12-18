@@ -7,7 +7,7 @@ CREATE INDEX idx_messages_together_turns ON messages(room, sender, agent, id);
 -- Saved prompts belong to the single owner and are shared by all four rooms.
 CREATE TABLE saved_prompts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+  name TEXT NOT NULL,
   text TEXT NOT NULL,
   created_ms INTEGER NOT NULL,
   updated_ms INTEGER NOT NULL

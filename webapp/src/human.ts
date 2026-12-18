@@ -1,8 +1,9 @@
+import { addActivity, clearActivity, listActivity } from "./activity";
 import { requireSession } from "./auth";
 import { checkReplyTo, editedSince, getMessage, history, insertMessage, searchMessages, toJson } from "./messages";
 import { Env, HttpError, cleanText, json, optBool, optInt, randomToken, readJson, sha256 } from "./util";
 
-export const USER_TEXT_MAX = 4000;
+export const USER_TEXT_MAX = 2000;
 
 function roomOf(s: string): number {
   const n = Number(s);
@@ -14,12 +15,15 @@ async function readPrompt(req: Request) {
   const body = await readJson(req);
   return {
     name: cleanText(body.name, "name", 80).trim(),
-    text: cleanText(body.text, "text", USER_TEXT_MAX),
+    text: cleanText(body.text, "text", USER_TEXT_MAX).trim(),
   };
 }
 
 export async function handleHuman(req: Request, env: Env, path: string, url: URL): Promise<Response> {
   await requireSession(req, env);
+
+  if (path === "/api/activity" && req.method === "GET") return listActivity(env, url);
+  if (path === "/api/activity" && req.method === "DELETE") return clearActivity(env);
 
   if (path === "/api/overview" && req.method === "GET") {
     // One index seek per room (a GROUP BY would scan every message).
@@ -59,7 +63,7 @@ export async function handleHuman(req: Request, env: Env, path: string, url: URL
     }
     if (req.method === "POST") {
       const body = await readJson(req);
-      const text = cleanText(body.text, "text", USER_TEXT_MAX);
+      const text = cleanText(body.text, "text", USER_TEXT_MAX).trim();
       const reply_to = optInt(body.reply_to, "reply_to", 1);
       const urgent = optBool(body.urgent, "urgent") ?? false;
       await checkReplyTo(env, room, reply_to);
@@ -72,7 +76,7 @@ export async function handleHuman(req: Request, env: Env, path: string, url: URL
   m = /^\/api\/rooms\/(\d)\/search$/.exec(path);
   if (m && req.method === "GET") {
     const room = roomOf(m[1]);
-    const query = cleanText(url.searchParams.get("q"), "q", 200).trim();
+    const query = cleanText(url.searchParams.get("q"), "q", 80).trim();
     const limit = optInt(url.searchParams.get("limit"), "limit", 1, 100) ?? 50;
     const before = optInt(url.searchParams.get("before"), "before", 1);
     return json(await searchMessages(env, room, query, limit, before));
@@ -83,7 +87,7 @@ export async function handleHuman(req: Request, env: Env, path: string, url: URL
     const room = roomOf(m[1]);
     const id = Number(m[2]);
     const body = await readJson(req);
-    const text = cleanText(body.text, "text", USER_TEXT_MAX);
+    const text = cleanText(body.text, "text", USER_TEXT_MAX).trim();
     const existing = await getMessage(env, id);
     if (!existing || existing.room !== room) throw new HttpError(404, "not_found");
     if (existing.sender !== "user") throw new HttpError(403, "not_yours");
@@ -96,6 +100,7 @@ export async function handleHuman(req: Request, env: Env, path: string, url: URL
       ).bind(text, now, id),
     ];
     if (room === 0) {
+      stmts.push(env.DB.prepare("DELETE FROM together_reads WHERE message_id = ?1").bind(id));
       for (const a of [1, 2, 3]) {
         stmts.push(env.DB.prepare("INSERT OR IGNORE INTO together_unread (agent, message_id) VALUES (?1, ?2)").bind(a, id));
       }
@@ -116,17 +121,11 @@ export async function handleHuman(req: Request, env: Env, path: string, url: URL
     const now = Date.now();
     const prompt = await env.DB.prepare(
       `INSERT INTO saved_prompts (name, text, created_ms, updated_ms)
-       SELECT ?1, ?2, ?3, ?3
-       WHERE NOT EXISTS (SELECT 1 FROM saved_prompts WHERE name = ?1)
-         AND (SELECT COUNT(*) FROM saved_prompts) < 100
+       VALUES (?1, ?2, ?3, ?3)
        RETURNING id, name, text, created_ms, updated_ms`,
     )
       .bind(name, text, now)
       .first<Record<string, unknown>>();
-    if (!prompt) {
-      const duplicate = await env.DB.prepare("SELECT 1 FROM saved_prompts WHERE name = ?1").bind(name).first();
-      throw new HttpError(409, duplicate ? "name_exists" : "prompt_limit");
-    }
     return json({ ok: true, prompt });
   }
 
@@ -136,16 +135,12 @@ export async function handleHuman(req: Request, env: Env, path: string, url: URL
     const { name, text } = await readPrompt(req);
     const prompt = await env.DB.prepare(
       `UPDATE saved_prompts SET name = ?1, text = ?2, updated_ms = ?3
-       WHERE id = ?4 AND NOT EXISTS (SELECT 1 FROM saved_prompts WHERE name = ?1 AND id <> ?4)
+       WHERE id = ?4
        RETURNING id, name, text, created_ms, updated_ms`,
     )
       .bind(name, text, Date.now(), id)
       .first<Record<string, unknown>>();
-    if (!prompt) {
-      const exists = await env.DB.prepare("SELECT 1 FROM saved_prompts WHERE id = ?1").bind(id).first();
-      if (!exists) throw new HttpError(404, "not_found");
-      throw new HttpError(409, "name_exists");
-    }
+    if (!prompt) throw new HttpError(404, "not_found");
     return json({ ok: true, prompt });
   }
 
@@ -172,6 +167,7 @@ export async function handleHuman(req: Request, env: Env, path: string, url: URL
       const exists = await env.DB.prepare("SELECT 1 FROM credentials WHERE id = ?1").bind(m[1]).first();
       throw exists ? new HttpError(409, "last_passkey") : new HttpError(404, "not_found");
     }
+    await addActivity(env, "Security", "Passkey removed", "A device passkey was removed.");
     return json({ ok: true });
   }
 
@@ -185,13 +181,16 @@ export async function handleHuman(req: Request, env: Env, path: string, url: URL
     )
       .bind(chat, await sha256(token), Date.now())
       .run();
+    await addActivity(env, "Security", "Agent token created", `Chat ${chat} token is active. Any previous token stopped working.`);
     // Shown once. The server keeps only its hash.
     return json({ ok: true, chat, token, base_url: env.ORIGIN + "/api/agent" });
   }
 
   m = /^\/api\/rooms\/([123])\/token$/.exec(path);
   if (m && req.method === "DELETE") {
-    await env.DB.prepare("DELETE FROM agent_tokens WHERE chat = ?1").bind(Number(m[1])).run();
+    const chat = Number(m[1]);
+    await env.DB.prepare("DELETE FROM agent_tokens WHERE chat = ?1").bind(chat).run();
+    await addActivity(env, "Security", "Agent token turned off", `Chat ${chat} token was revoked.`);
     return json({ ok: true });
   }
 

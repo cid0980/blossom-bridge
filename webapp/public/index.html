@@ -66,7 +66,7 @@
       <div id="search-panel" hidden>
         <div class="row">
           <label for="search-input" class="visually-hidden">Search this chat</label>
-          <input id="search-input" type="search" maxlength="200" placeholder="Search this chat" autocomplete="off">
+          <input id="search-input" type="search" maxlength="80" placeholder="Search this chat" autocomplete="off">
           <button id="search-close" type="button">Close</button>
         </div>
         <div class="row search-nav">
@@ -84,7 +84,7 @@
         <div id="replying" hidden><span></span><button type="button" class="link" id="cancel-reply">Cancel</button></div>
         <div class="row">
           <label for="input" class="visually-hidden">Message</label>
-          <textarea id="input" rows="1" maxlength="4000" placeholder="Message" enterkeyhint="send"></textarea>
+          <textarea id="input" rows="1" maxlength="2000" placeholder="Message" enterkeyhint="send"></textarea>
           <button id="urgent-toggle" class="urgent-toggle" type="button" aria-pressed="false" title="Mark this message urgent">Urgent</button>
           <button id="send" class="primary" type="submit">Send</button>
         </div>
@@ -103,7 +103,7 @@
           <label for="prompt-name">Name</label>
           <input id="prompt-name" maxlength="80" autocomplete="off">
           <label for="prompt-text">Prompt</label>
-          <textarea id="prompt-text" rows="4" maxlength="4000"></textarea>
+          <textarea id="prompt-text" rows="4" maxlength="2000"></textarea>
           <div class="actions">
             <button id="prompt-cancel" type="button">Cancel</button>
             <button id="prompt-save" class="primary" type="button">Save prompt</button>
@@ -157,7 +157,7 @@
     <form method="dialog" class="dlg" id="edit-form">
       <h3>Edit message</h3>
       <label for="edit-text" class="visually-hidden">Message</label>
-      <textarea id="edit-text" rows="5" maxlength="4000"></textarea>
+      <textarea id="edit-text" rows="5" maxlength="2000"></textarea>
       <div class="actions">
         <button value="cancel" type="submit" formnovalidate>Cancel</button>
         <button value="save" class="primary" type="submit">Save</button>
