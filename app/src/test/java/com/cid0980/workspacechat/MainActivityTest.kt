@@ -337,6 +337,7 @@ class MainActivityTest {
         list.performItemClick(list.adapter.getView(0, null, list), 0, 0)
         val dialog = ShadowDialog.getLatestDialog().window!!.decorView
         text(dialog, "Use")!!.performClick()
+        shadowOf(Looper.getMainLooper()).idle()
         assertTrue(input.text.toString().contains("Draft:"))
         assertTrue(input.text.toString().contains("What next?"))
         app.getSharedPreferences("saved_prompts", Context.MODE_PRIVATE).edit().clear().commit()
