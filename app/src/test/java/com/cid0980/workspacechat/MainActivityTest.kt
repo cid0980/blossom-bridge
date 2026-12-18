@@ -332,9 +332,10 @@ class MainActivityTest {
         input.setText("Draft: ")
         input.setSelection(input.length())
         text(root, "Saved prompts")!!.performClick()
-        var dialog = ShadowDialog.getLatestDialog().window!!.decorView
-        text(dialog, "Status")!!.performClick()
-        dialog = ShadowDialog.getLatestDialog().window!!.decorView
+        val listDialog = ShadowDialog.getLatestDialog() as android.app.AlertDialog
+        val list = listDialog.listView
+        list.performItemClick(list.adapter.getView(0, null, list), 0, 0)
+        val dialog = ShadowDialog.getLatestDialog().window!!.decorView
         text(dialog, "Use")!!.performClick()
         assertEquals("Draft: What next?", input.text.toString())
         app.getSharedPreferences("saved_prompts", Context.MODE_PRIVATE).edit().clear().commit()
