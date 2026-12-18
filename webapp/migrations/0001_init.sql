@@ -4,6 +4,7 @@ CREATE TABLE credentials (
   public_key TEXT NOT NULL,          -- base64url COSE public key
   counter INTEGER NOT NULL DEFAULT 0,
   transports TEXT,                   -- JSON array
+  name TEXT NOT NULL DEFAULT 'Passkey',
   created_ms INTEGER NOT NULL
 );
 
@@ -20,7 +21,7 @@ CREATE INDEX idx_sessions_expires ON sessions(expires_ms);
 CREATE TABLE challenges (
   id TEXT PRIMARY KEY,
   challenge TEXT NOT NULL,
-  kind TEXT NOT NULL CHECK (kind IN ('register', 'login')),
+  kind TEXT NOT NULL CHECK (kind IN ('register', 'recover', 'login')),
   expires_ms INTEGER NOT NULL
 );
 

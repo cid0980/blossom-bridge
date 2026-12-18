@@ -4,7 +4,7 @@ import { Env, HttpError, choicesList, cleanText, clientIp, idList, json, optInt,
 
 export const REPLY_MAX = 2000;
 export const LISTEN_MAX_MS = 25_000;
-export const LISTEN_POLL_MS = 2_000;
+export const LISTEN_POLL_MS = 3_000;
 const SEEN_THROTTLE_MS = 30_000;
 const STATES = ["idle", "working", "waiting", "blocked"];
 const TASK_STATES = ["pending", "active", "done"];

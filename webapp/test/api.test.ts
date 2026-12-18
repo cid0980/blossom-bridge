@@ -206,3 +206,55 @@ describe("rows read stay small on the polling path", () => {
     expect((await human(s, "GET", "/api/overview")).status).toBe(200);
   });
 });
+
+describe("D1 bound parameters", () => {
+  it("accepts 90 ids per ack and refuses more (D1 allows 100 bound parameters)", async () => {
+    const ids = Array.from({ length: 90 }, (_, i) => i + 1);
+    expect((await agent(t[1], "POST", "/chat/ack", { ids }, ip)).status).toBe(200);
+    expect((await agent(t[1], "POST", "/together/ack", { ids }, ip)).status).toBe(200);
+    expect((await agent(t[1], "POST", "/chat/ack", { ids: [...ids, 91] }, ip)).status).toBe(400);
+  });
+});
+
+describe("passkeys and sessions settings", () => {
+  async function addCred(id: string) {
+    await env.DB.prepare("INSERT INTO credentials (id, public_key, counter, transports, name, created_ms) VALUES (?1, 'pk', 0, '[]', ?2, ?3)")
+      .bind(id, "Device " + id, Date.now())
+      .run();
+  }
+
+  it("lists passkeys and refuses to remove the last one", async () => {
+    await env.DB.prepare("DELETE FROM credentials").run();
+    await addCred("aaa");
+    await addCred("bbb");
+    const list = await body(await human(s, "GET", "/api/passkeys"));
+    expect(list.passkeys.map((p: J) => p.name)).toEqual(["Device aaa", "Device bbb"]);
+    expect(list.passkeys[0]).not.toHaveProperty("public_key");
+    expect((await human(s, "DELETE", "/api/passkeys/aaa")).status).toBe(200);
+    const last = await human(s, "DELETE", "/api/passkeys/bbb");
+    expect(last.status).toBe(409);
+    expect((await body(last)).error).toBe("last_passkey");
+    expect((await human(s, "DELETE", "/api/passkeys/zzz")).status).toBe(404);
+  });
+
+  it("adding a passkey once one exists needs a session, not the setup code", async () => {
+    await env.DB.prepare("DELETE FROM credentials").run();
+    await addCred("ccc");
+    const anon = await SELF.fetch(ORIGIN + "/api/auth/register/options", {
+      method: "POST",
+      headers: { origin: ORIGIN, "content-type": "application/json", "cf-connecting-ip": ip },
+      body: JSON.stringify({ setup_code: "test-setup-code-123456" }),
+    });
+    expect(anon.status).toBe(401);
+    expect((await human(s, "POST", "/api/auth/register/options", {})).status).toBe(200);
+    const st = await body(await SELF.fetch(ORIGIN + "/api/session"));
+    expect(st).toMatchObject({ setup_needed: false, recovery: false });
+  });
+
+  it("sign out everywhere ends every session", async () => {
+    const other = await makeSession();
+    expect((await human(s, "POST", "/api/auth/logout-all")).status).toBe(200);
+    expect((await human(other, "GET", "/api/overview")).status).toBe(401);
+    expect((await human(s, "GET", "/api/overview")).status).toBe(401);
+  });
+});

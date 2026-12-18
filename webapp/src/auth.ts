@@ -17,6 +17,7 @@ import {
   randomToken,
   readJson,
   safeEqual,
+  cleanText,
   sha256,
 } from "./util";
 
@@ -79,7 +80,16 @@ async function newSession(env: Env): Promise<{ cookie: string; csrf: string }> {
   return { cookie: cookie(env, sessionCookieName(env), token, SESSION_MS / 1000), csrf };
 }
 
-async function saveChallenge(env: Env, kind: "register" | "login", challenge: string) {
+type ChallengeKind = "register" | "recover" | "login";
+
+async function peekChallengeKind(req: Request, env: Env): Promise<string | null> {
+  const id = getCookie(req, challengeCookieName(env));
+  if (!id) return null;
+  const r = await env.DB.prepare("SELECT kind FROM challenges WHERE id = ?1").bind(id).first<{ kind: string }>();
+  return r?.kind ?? null;
+}
+
+async function saveChallenge(env: Env, kind: ChallengeKind, challenge: string) {
   const id = randomToken(24);
   const now = Date.now();
   await env.DB.batch([
@@ -95,7 +105,7 @@ async function saveChallenge(env: Env, kind: "register" | "login", challenge: st
 }
 
 /** Reads and deletes the challenge (single use). */
-async function takeChallenge(req: Request, env: Env, kind: "register" | "login"): Promise<string> {
+async function takeChallenge(req: Request, env: Env, kind: ChallengeKind): Promise<string> {
   const id = getCookie(req, challengeCookieName(env));
   if (!id) throw new HttpError(400, "no_challenge");
   const row = await env.DB.prepare("DELETE FROM challenges WHERE id = ?1 AND kind = ?2 AND expires_ms > ?3 RETURNING challenge")
@@ -113,8 +123,9 @@ async function credentialCount(env: Env) {
 export async function handleAuth(req: Request, env: Env, path: string): Promise<Response> {
   if (path === "/api/session" && req.method === "GET") {
     const s = await getSession(req, env);
-    const setup_needed = (await credentialCount(env)) === 0;
-    return json({ authenticated: !!s, setup_needed, ...(s ? { csrf: s.csrf } : {}) });
+    const none = (await credentialCount(env)) === 0;
+    const recovery = !none && !s && env.ALLOW_RECOVERY === "1";
+    return json({ authenticated: !!s, setup_needed: none || recovery, recovery, ...(s ? { csrf: s.csrf } : {}) });
   }
   if (req.method !== "POST") throw new HttpError(405, "method_not_allowed");
   assertSameOrigin(req, env);
@@ -124,7 +135,8 @@ export async function handleAuth(req: Request, env: Env, path: string): Promise<
     await assertNotLocked(env, bucket);
     const body = await readJson(req, 4096);
     const count = await credentialCount(env);
-    if (count === 0) {
+    const recovery = count > 0 && env.ALLOW_RECOVERY === "1" && !(await getSession(req, env));
+    if (count === 0 || recovery) {
       // The first passkey needs the setup code the owner set as a secret.
       const code = typeof body.setup_code === "string" ? body.setup_code : "";
       if (!env.SETUP_CODE || env.SETUP_CODE.length < 12) throw new HttpError(503, "setup_code_not_configured");
@@ -151,15 +163,21 @@ export async function handleAuth(req: Request, env: Env, path: string): Promise<
       })),
       authenticatorSelection: { residentKey: "required", userVerification: "required" },
     });
-    const setCookie = await saveChallenge(env, "register", options.challenge);
+    const setCookie = await saveChallenge(env, recovery ? "recover" : "register", options.challenge);
     return json(options, 200, { "set-cookie": setCookie });
   }
 
   if (path === "/api/auth/register/verify") {
     await assertNotLocked(env, bucket);
     const body = await readJson(req, 16384);
-    const expectedChallenge = await takeChallenge(req, env, "register");
-    if ((await credentialCount(env)) > 0) await requireSession(req, env);
+    // A "recover" challenge was only handed out after the setup code was checked
+    // while ALLOW_RECOVERY was on; check the flag again in case it was turned off since.
+    const recoverChallenge = await peekChallengeKind(req, env);
+    const recovering = recoverChallenge === "recover";
+    if (recovering && env.ALLOW_RECOVERY !== "1") throw new HttpError(403, "recovery_off");
+    const expectedChallenge = await takeChallenge(req, env, recovering ? "recover" : "register");
+    if (!recovering && (await credentialCount(env)) > 0) await requireSession(req, env);
+    const name = body.name === undefined ? "Passkey" : cleanText(body.name, "name", 40).trim() || "Passkey";
     let verification;
     try {
       verification = await verifyRegistrationResponse({
@@ -174,9 +192,15 @@ export async function handleAuth(req: Request, env: Env, path: string): Promise<
     }
     if (!verification.verified || !verification.registrationInfo) throw new HttpError(400, "verification_failed");
     const c = verification.registrationInfo.credential;
-    await env.DB.prepare("INSERT INTO credentials (id, public_key, counter, transports, created_ms) VALUES (?1, ?2, ?3, ?4, ?5)")
-      .bind(c.id, b64url(c.publicKey), c.counter, JSON.stringify(c.transports ?? []), Date.now())
-      .run();
+    const insert = env.DB.prepare(
+      "INSERT INTO credentials (id, public_key, counter, transports, name, created_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    ).bind(c.id, b64url(c.publicKey), c.counter, JSON.stringify(c.transports ?? []), name, Date.now());
+    if (recovering) {
+      // Recovery replaces every old passkey and signs out every old session.
+      await env.DB.batch([env.DB.prepare("DELETE FROM credentials"), env.DB.prepare("DELETE FROM sessions"), insert]);
+    } else {
+      await insert.run();
+    }
     const s = await newSession(env);
     return json({ ok: true, csrf: s.csrf }, 200, { "set-cookie": s.cookie });
   }
@@ -227,6 +251,12 @@ export async function handleAuth(req: Request, env: Env, path: string): Promise<
       .run();
     const s = await newSession(env);
     return json({ ok: true, csrf: s.csrf }, 200, { "set-cookie": s.cookie });
+  }
+
+  if (path === "/api/auth/logout-all") {
+    await requireSession(req, env);
+    await env.DB.prepare("DELETE FROM sessions").run();
+    return json({ ok: true }, 200, { "set-cookie": cookie(env, sessionCookieName(env), "", 0) });
   }
 
   if (path === "/api/auth/logout") {

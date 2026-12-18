@@ -91,6 +91,17 @@ function credToJSON(cred) {
   return out;
 }
 
+function deviceName() {
+  const ua = navigator.userAgent;
+  if (/iPhone/.test(ua)) return "iPhone";
+  if (/iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return "iPad";
+  if (/Macintosh/.test(ua)) return "Mac";
+  if (/Android/.test(ua)) return "Android";
+  if (/Linux/.test(ua)) return "Linux computer";
+  if (/Windows/.test(ua)) return "Windows computer";
+  return "Passkey";
+}
+
 async function registerPasskey(setupCode) {
   const o = await api("POST", "/api/auth/register/options", setupCode ? { setup_code: setupCode } : {});
   const publicKey = {
@@ -100,7 +111,7 @@ async function registerPasskey(setupCode) {
     excludeCredentials: (o.excludeCredentials || []).map((c) => ({ ...c, id: b64uToBuf(c.id) })),
   };
   const cred = await navigator.credentials.create({ publicKey });
-  const r = await api("POST", "/api/auth/register/verify", credToJSON(cred));
+  const r = await api("POST", "/api/auth/register/verify", { ...credToJSON(cred), name: deviceName() });
   csrf = r.csrf;
 }
 
@@ -141,7 +152,8 @@ function authErrorText(e) {
 }
 
 // ---------- Screens ----------
-function showLogin(setupNeeded) {
+function showLogin(setupNeeded, recovery = false) {
+  $("recovery-note").hidden = !recovery;
   stopPolling();
   csrf = null;
   $("boot").hidden = true;
@@ -201,13 +213,65 @@ $("btn-logout").addEventListener("click", async () => {
   showLogin(false);
 });
 
-$("btn-add-passkey").addEventListener("click", async () => {
+// ---------- Settings: passkeys and sessions ----------
+async function loadPasskeys() {
+  const { passkeys } = await api("GET", "/api/passkeys");
+  $("pk-list").replaceChildren(
+    ...passkeys.map((p) => {
+      const li = document.createElement("li");
+      const label = document.createElement("span");
+      label.append(text("strong", p.name), document.createElement("br"), text("span", "Added " + new Date(p.created_ms).toLocaleDateString(), "muted small"));
+      const rm = button("Remove", "danger", async () => {
+        if (!confirm(`Remove the passkey "${p.name}"? That device will not be able to sign in with it.`)) return;
+        try {
+          await api("DELETE", "/api/passkeys/" + encodeURIComponent(p.id));
+          $("pk-msg").textContent = "Passkey removed.";
+          loadPasskeys();
+        } catch (e) {
+          $("pk-msg").textContent = e.body?.error === "last_passkey" ? "This is your only passkey, so it cannot be removed." : "Could not remove it.";
+        }
+      });
+      rm.disabled = passkeys.length < 2;
+      if (rm.disabled) rm.title = "Your only passkey cannot be removed";
+      li.append(label, rm);
+      return li;
+    }),
+  );
+}
+
+$("btn-settings").addEventListener("click", async () => {
+  $("pk-msg").textContent = "";
+  $("dlg-settings").showModal();
+  try {
+    await loadPasskeys();
+  } catch {
+    $("pk-msg").textContent = "Could not load passkeys.";
+  }
+});
+
+$("pk-add").addEventListener("click", async () => {
+  $("pk-msg").textContent = "";
   try {
     await registerPasskey(null);
-    flash("Passkey added.");
+    $("pk-msg").textContent = "Passkey added.";
+    loadPasskeys();
   } catch (e) {
-    flash(authErrorText(e));
+    $("pk-msg").textContent = authErrorText(e);
   }
+});
+
+$("btn-logout-all").addEventListener("click", async () => {
+  if (!confirm("Sign out on every device, including this one?")) return;
+  try {
+    await api("POST", "/api/auth/logout-all");
+  } catch {
+    /* fall through to the sign-in screen */
+  }
+  $("dlg-settings").close();
+  state.msgs.clear();
+  state.lastId.clear();
+  $("message-list").replaceChildren();
+  showLogin(false);
 });
 
 // ---------- Rooms ----------
@@ -743,7 +807,7 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").cat
     if (s.authenticated) {
       csrf = s.csrf;
       await showApp();
-    } else showLogin(s.setup_needed);
+    } else showLogin(s.setup_needed, s.recovery);
   } catch {
     $("boot").firstElementChild.textContent = "Could not reach the server.";
   }

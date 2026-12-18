@@ -5,6 +5,8 @@ export interface Env {
   RP_NAME: string;
   ORIGIN: string;
   SETUP_CODE?: string;
+  /** Set to "1" only during passkey recovery (see DEPLOY.md). */
+  ALLOW_RECOVERY?: string;
 }
 
 export class HttpError extends Error {
@@ -114,7 +116,7 @@ export function optInt(v: unknown, field: string, min = 0, max = Number.MAX_SAFE
   return n;
 }
 
-export function idList(v: unknown, max = 100): number[] {
+export function idList(v: unknown, max = 90): number[] {
   if (!Array.isArray(v) || v.length === 0 || v.length > max) throw new HttpError(400, "invalid", { field: "ids" });
   for (const x of v) {
     if (typeof x !== "number" || !Number.isInteger(x) || x < 1) throw new HttpError(400, "invalid", { field: "ids" });

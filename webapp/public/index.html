@@ -27,6 +27,7 @@
         <button id="btn-signin" class="primary wide" type="button">Sign in with passkey</button>
       </div>
       <form id="login-setup" hidden>
+        <p class="error" id="recovery-note" hidden>Recovery mode: a new passkey made here replaces every existing passkey and signs out all devices.</p>
         <p class="muted">First time here. Enter the setup code you set on the server, then create a passkey (Face ID, Touch ID or your device PIN).</p>
         <label for="setup-code">Setup code</label>
         <input id="setup-code" type="password" autocomplete="off" required minlength="12">
@@ -41,7 +42,7 @@
       <div class="brand"><img src="/icon.svg" alt="" width="28" height="28"><span>Blossom Bridge</span></div>
       <ul role="list" id="room-list"></ul>
       <div class="nav-foot">
-        <button id="btn-add-passkey" type="button" class="link">Add a passkey</button>
+        <button id="btn-settings" type="button" class="link">Settings</button>
         <button id="btn-logout" type="button" class="link">Sign out</button>
       </div>
     </nav>
@@ -90,6 +91,24 @@
       <div class="actions">
         <button type="button" id="dc-revoke" class="danger">Turn off token</button>
         <button type="button" id="dc-create">Create new token</button>
+        <button value="close" class="primary">Done</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-settings">
+    <form method="dialog" class="dlg">
+      <h3>Settings</h3>
+      <h4>Passkeys</h4>
+      <ul id="pk-list" class="pk-list" role="list"></ul>
+      <p id="pk-msg" class="muted small" role="status"></p>
+      <div class="actions">
+        <button type="button" id="pk-add">Add a passkey on this device</button>
+      </div>
+      <h4>Sessions</h4>
+      <p class="muted small">Sign out on every phone and computer, including this one.</p>
+      <div class="actions">
+        <button type="button" id="btn-logout-all" class="danger">Sign out everywhere</button>
         <button value="close" class="primary">Done</button>
       </div>
     </form>

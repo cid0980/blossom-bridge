@@ -86,6 +86,26 @@ export async function handleHuman(req: Request, env: Env, path: string, url: URL
     return json({ ok: true, message: toJson((await getMessage(env, id))!) });
   }
 
+  if (path === "/api/passkeys" && req.method === "GET") {
+    const rows = (await env.DB.prepare("SELECT id, name, created_ms FROM credentials ORDER BY created_ms").all()).results;
+    return json({ passkeys: rows });
+  }
+
+  m = /^\/api\/passkeys\/([A-Za-z0-9_-]{1,1400})$/.exec(path);
+  if (m && req.method === "DELETE") {
+    // Only delete when another passkey remains, in one statement so two requests cannot remove the last two.
+    const r = await env.DB.prepare(
+      "DELETE FROM credentials WHERE id = ?1 AND (SELECT COUNT(*) FROM credentials) > 1",
+    )
+      .bind(m[1])
+      .run();
+    if (!r.meta.changes) {
+      const exists = await env.DB.prepare("SELECT 1 FROM credentials WHERE id = ?1").bind(m[1]).first();
+      throw exists ? new HttpError(409, "last_passkey") : new HttpError(404, "not_found");
+    }
+    return json({ ok: true });
+  }
+
   m = /^\/api\/rooms\/([123])\/token$/.exec(path);
   if (m && req.method === "POST") {
     const chat = Number(m[1]);

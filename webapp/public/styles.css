@@ -96,11 +96,14 @@ dialog::backdrop { background: rgb(0 0 0 / .4); }
   #room-list li { flex: 1; }
   #room-list button { white-space: nowrap; padding: 6px 6px; gap: 4px; justify-content: center; font-size: 15px; }
   #room-list .pill { min-width: 0; padding: 0 5px; font-size: 11px; }
-  #btn-logout { font-size: 13px; white-space: nowrap; }
+  #btn-logout, #btn-settings { font-size: 13px; white-space: nowrap; }
   .nav-foot { margin: 0 0 0 auto; }
-  #btn-add-passkey { display: none; }
   #chat { height: auto; min-height: 0; }
   #chat-head { padding-top: 8px; }
   .msg { max-width: 92%; }
 }
 @media (prefers-reduced-motion: no-preference) { #messages { scroll-behavior: smooth; } }
+
+.pk-list { list-style: none; padding: 0; margin: 0; }
+.pk-list li { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+.dlg h4 { margin: 14px 0 6px; }

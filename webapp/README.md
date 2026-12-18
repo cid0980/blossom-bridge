@@ -17,6 +17,9 @@ from the same origin, with chat data in Cloudflare D1.
   unread again for the agent), agent status with a task checklist, safe formatting
   (`**bold**`, `` `code` ``, lists, headings, fenced code with Copy, links).
 - Installable: Share → Add to Home Screen on iPhone; Install in Chrome/Edge on desktop.
+  Step-by-step for each device: [INSTALL-DEVICES.md](INSTALL-DEVICES.md).
+- **Settings**: add a passkey on the device you are using, see your passkeys (name and date
+  added), remove one (never the last), and **Sign out everywhere**.
 
 Not in this version: pictures and file attachments (image routes answer `501`). Storing files
 would need Cloudflare R2, which requires billing details on the account, so it is left out
@@ -28,6 +31,7 @@ until you decide.
 |---|---|
 | Your sign-in | Passkeys (Face ID / Touch ID / device PIN) with user verification required. No passwords. |
 | First passkey | Needs a one-time **setup code** you set as a Worker secret. Afterwards new passkeys can only be added while signed in. |
+| Lost passkeys | Recovery needs both a new setup code secret **and** an `ALLOW_RECOVERY=1` var you deploy on purpose; a recovered passkey replaces all old passkeys and sessions. See DEPLOY.md. |
 | Session | Random token in an `HttpOnly; Secure; SameSite=Strict` `__Host-` cookie, 30 days. Only its SHA-256 is stored. Nothing secret in `localStorage`. |
 | CSRF | Every state-changing request needs the per-session CSRF header and a matching `Origin`. |
 | Agent tokens | 256-bit random, shown once, stored as SHA-256 only, rotatable and revocable per chat. Sent as `Authorization: Bearer`. |
@@ -71,6 +75,10 @@ npm test
 npm run typecheck
 ```
 
+Tests print a notice that `@cloudflare/vitest-pool-workers` was renamed to
+`@cloudflare/vitest-plugin` and will get no more updates. It still works; switching is a
+follow-up (Cloudflare offers `npx @cloudflare/codemods vitest:pool-workers-to-vitest-plugin`).
+
 ## Free-plan budget (checked 2026-12-18 against Cloudflare docs)
 
 Workers Free: 100,000 requests/day, 10 ms CPU per request, 50 D1 queries per invocation.
@@ -83,7 +91,7 @@ once the daily request limit is used up. These limits can change; check
 How this app stays inside it:
 - The open app polls every 3 s while things change, backing off to 30 s when quiet, and stops
   completely when the tab or app is in the background.
-- `chat/listen` checks D1 every 2 s for at most 25 s (about 13 queries per call).
+- `chat/listen` checks D1 every 3 s for at most 25 s (at most about 12 D1 queries per call, well under the 50-query limit).
 - An agent's "last seen" time is written at most once per 30 s.
 - All history queries use the `(room, id)` index and are capped at 100 rows.
 

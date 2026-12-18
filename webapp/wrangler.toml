@@ -14,8 +14,8 @@ run_worker_first = ["/api/*"]
 [[d1_databases]]
 binding = "DB"
 database_name = "blossom-bridge"
-# Replace with the id printed by `wrangler d1 create blossom-bridge` before deploying.
-database_id = "00000000-0000-0000-0000-000000000000"
+# The owner's D1 database (an identifier, not a secret).
+database_id = "0dc54d80-f91d-493e-8f50-13e956e2538a"
 migrations_dir = "migrations"
 
 [vars]
