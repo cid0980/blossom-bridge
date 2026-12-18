@@ -322,6 +322,25 @@ class MainActivityTest {
     }
 
     @Test
+    fun savedPromptIsInsertedWithoutSendingOrErasingTheDraft() {
+        val app = RuntimeEnvironment.getApplication()
+        app.getSharedPreferences("saved_prompts", Context.MODE_PRIVATE).edit().clear().commit()
+        val store = SavedPrompts(app)
+        assertTrue(store.save(listOf(SavedPrompts.Prompt("Status", "What next?"))))
+        val root = open()
+        val input = find(root) { it is EditText && it.hint?.toString()?.contains("Reply to your agent") == true } as EditText
+        input.setText("Draft: ")
+        input.setSelection(input.length())
+        text(root, "Saved prompts")!!.performClick()
+        var dialog = ShadowDialog.getLatestDialog().window!!.decorView
+        text(dialog, "Status")!!.performClick()
+        dialog = ShadowDialog.getLatestDialog().window!!.decorView
+        text(dialog, "Use")!!.performClick()
+        assertEquals("Draft: What next?", input.text.toString())
+        app.getSharedPreferences("saved_prompts", Context.MODE_PRIVATE).edit().clear().commit()
+    }
+
+    @Test
     fun privateChatsUseTheirOwnApprovedHeaderAndTogetherKeepsItsOwn() {
         assertEquals(R.drawable.character_header_chat1, bannerForChat(0))
         assertEquals(R.drawable.character_header_chat2, bannerForChat(1))
