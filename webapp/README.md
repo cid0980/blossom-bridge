@@ -1,0 +1,92 @@
+# Blossom Bridge web app (PWA + Cloudflare Worker)
+
+A hosted version of Blossom Bridge that runs in Safari on iPhone and in desktop browsers on
+macOS and Ubuntu, so the chats no longer depend on an Android phone and a temporary tunnel.
+The Android app in this repository is unchanged.
+
+One Cloudflare Worker serves both the installable web app (`public/`) and the API (`/api/*`)
+from the same origin, with chat data in Cloudflare D1.
+
+## What it does
+
+- **Chat 1, Chat 2, Chat 3** — private chats, each with its own agent token. A token reaches
+  its own chat and Together only (tested).
+- **Together** — shared by you and all three agents. Agents appear as Agent 1, 2, 3; each
+  agent has its own unread list and acknowledges separately.
+- Answer buttons (`choices`), quoting (`reply_to`), editing your own messages (an edit becomes
+  unread again for the agent), agent status with a task checklist, safe formatting
+  (`**bold**`, `` `code` ``, lists, headings, fenced code with Copy, links).
+- Installable: Share → Add to Home Screen on iPhone; Install in Chrome/Edge on desktop.
+
+Not in this version: pictures and file attachments (image routes answer `501`). Storing files
+would need Cloudflare R2, which requires billing details on the account, so it is left out
+until you decide.
+
+## Security design
+
+| Topic | How |
+|---|---|
+| Your sign-in | Passkeys (Face ID / Touch ID / device PIN) with user verification required. No passwords. |
+| First passkey | Needs a one-time **setup code** you set as a Worker secret. Afterwards new passkeys can only be added while signed in. |
+| Session | Random token in an `HttpOnly; Secure; SameSite=Strict` `__Host-` cookie, 30 days. Only its SHA-256 is stored. Nothing secret in `localStorage`. |
+| CSRF | Every state-changing request needs the per-session CSRF header and a matching `Origin`. |
+| Agent tokens | 256-bit random, shown once, stored as SHA-256 only, rotatable and revocable per chat. Sent as `Authorization: Bearer`. |
+| Brute force | 5 wrong agent tokens (or setup codes / passkey failures) per minute from one IP → that IP is locked for 10 minutes (`429`, `retry_after_s`). Unlike the Android bridge, the lock is per address, so a stranger cannot lock you out of your own service. |
+| Input limits | Request bodies ≤ 64 KB; your messages ≤ 4000 chars; agent replies ≤ 2000; ≤ 4 choices of ≤ 40 chars; ≤ 12 tasks; history pages ≤ 100. |
+| XSS | Message text is only ever inserted as text nodes; strict CSP (`script-src 'self'`, no inline script). |
+| Offline cache | The service worker caches the app shell only. Chat content is never cached. |
+
+## Agent API
+
+Base URL: `https://<your host>/api/agent`. Same shapes as the Android bridge (see the repository
+`README.md`): `GET health`, `GET guide`, `GET chat/unread`, `POST chat/listen`
+(`{"after":0,"timeout_ms":20000}`, max 25 s), `POST chat/ack`, `POST chat/reply`,
+`GET chat/history?after=0`, `GET|POST agent/status`, `GET together/unread`,
+`GET together/history?after=0`, `POST together/ack`, `POST together/say`.
+
+Not carried over (they only make sense on the phone): files/storage routes, the tunnel's
+stand-in route, battery hints, `turns_left`.
+
+## Local development
+
+```bash
+cd webapp
+npm install
+npm run db:migrate:local
+```
+
+Create `webapp/.dev.vars` (gitignored) containing a line `SETUP_CODE=<at least 12 random characters>`, then:
+
+```bash
+npm run dev
+```
+
+Open http://localhost:8787. Passkeys work on `localhost`.
+
+```bash
+npm test
+```
+
+```bash
+npm run typecheck
+```
+
+## Free-plan budget (checked 2026-12-18 against Cloudflare docs)
+
+Workers Free: 100,000 requests/day, 10 ms CPU per request, 50 D1 queries per invocation.
+D1 Free: 5 million rows read/day, 100,000 rows written/day, 500 MB per database, 5 GB per account.
+Static assets are free and unlimited; `/api/*` requests count as Worker requests and get `429`
+once the daily request limit is used up. These limits can change; check
+<https://developers.cloudflare.com/workers/platform/limits/> and
+<https://developers.cloudflare.com/d1/platform/limits/>.
+
+How this app stays inside it:
+- The open app polls every 3 s while things change, backing off to 30 s when quiet, and stops
+  completely when the tab or app is in the background.
+- `chat/listen` checks D1 every 2 s for at most 25 s (about 13 queries per call).
+- An agent's "last seen" time is written at most once per 30 s.
+- All history queries use the `(room, id)` index and are capped at 100 rows.
+
+Rough use: one open window at the slowest poll rate makes about 240 requests an hour; one
+listening agent about 150 an hour. Personal use fits comfortably; an always-open active tab
+plus three agents around the clock would not.

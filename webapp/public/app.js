@@ -1,0 +1,750 @@
+// Blossom Bridge web client. All user and agent text is inserted with textContent
+// or DOM nodes, never innerHTML. The session lives in an HttpOnly cookie; the
+// CSRF token is kept in memory only.
+
+const $ = (id) => document.getElementById(id);
+const ROOMS = [
+  { room: 1, name: "Chat 1" },
+  { room: 2, name: "Chat 2" },
+  { room: 3, name: "Chat 3" },
+  { room: 0, name: "Together" },
+];
+const POLL_MIN = 3000;
+const POLL_MAX = 30000;
+
+let csrf = null;
+const state = {
+  room: Number(localStorage.getItem("bb.room") ?? 1),
+  msgs: new Map(), // room -> Map(id -> message)
+  lastId: new Map(),
+  hasMore: new Map(),
+  overview: null,
+  replyTo: null,
+  pollDelay: POLL_MIN,
+  pollTimer: null,
+  editedSince: Date.now(),
+};
+if (!ROOMS.some((r) => r.room === state.room)) state.room = 1;
+
+// ---------- API ----------
+class ApiError extends Error {
+  constructor(status, body) {
+    super(body?.error || "http_" + status);
+    this.status = status;
+    this.body = body;
+  }
+}
+
+async function api(method, path, body) {
+  const headers = {};
+  if (body !== undefined) headers["content-type"] = "application/json";
+  if (csrf && method !== "GET") headers["x-csrf-token"] = csrf;
+  const res = await fetch(path, {
+    method,
+    headers,
+    credentials: "same-origin",
+    cache: "no-store",
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  let data = null;
+  try {
+    data = await res.json();
+  } catch {
+    /* empty */
+  }
+  if (!res.ok) {
+    if (res.status === 401 && !path.startsWith("/api/auth/")) showLogin(false);
+    throw new ApiError(res.status, data);
+  }
+  return data;
+}
+
+// ---------- WebAuthn (no library needed in the browser) ----------
+const b64uToBuf = (s) => {
+  const p = s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4);
+  return Uint8Array.from(atob(p), (c) => c.charCodeAt(0)).buffer;
+};
+const bufToB64u = (b) => {
+  let s = "";
+  for (const x of new Uint8Array(b)) s += String.fromCharCode(x);
+  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+};
+
+function credToJSON(cred) {
+  const r = cred.response;
+  const out = {
+    id: cred.id,
+    rawId: bufToB64u(cred.rawId),
+    type: cred.type,
+    clientExtensionResults: cred.getClientExtensionResults?.() ?? {},
+    authenticatorAttachment: cred.authenticatorAttachment ?? undefined,
+    response: { clientDataJSON: bufToB64u(r.clientDataJSON) },
+  };
+  if (r.attestationObject) {
+    out.response.attestationObject = bufToB64u(r.attestationObject);
+    out.response.transports = r.getTransports?.() ?? [];
+  } else {
+    out.response.authenticatorData = bufToB64u(r.authenticatorData);
+    out.response.signature = bufToB64u(r.signature);
+    if (r.userHandle) out.response.userHandle = bufToB64u(r.userHandle);
+  }
+  return out;
+}
+
+async function registerPasskey(setupCode) {
+  const o = await api("POST", "/api/auth/register/options", setupCode ? { setup_code: setupCode } : {});
+  const publicKey = {
+    ...o,
+    challenge: b64uToBuf(o.challenge),
+    user: { ...o.user, id: b64uToBuf(o.user.id) },
+    excludeCredentials: (o.excludeCredentials || []).map((c) => ({ ...c, id: b64uToBuf(c.id) })),
+  };
+  const cred = await navigator.credentials.create({ publicKey });
+  const r = await api("POST", "/api/auth/register/verify", credToJSON(cred));
+  csrf = r.csrf;
+}
+
+// Safari wants navigator.credentials.get() close to the tap, so the options are
+// fetched when the sign-in screen appears and reused for up to four minutes.
+let loginOptions = null;
+async function prefetchLogin() {
+  try {
+    loginOptions = { at: Date.now(), o: await api("POST", "/api/auth/login/options", {}) };
+  } catch {
+    loginOptions = null;
+  }
+}
+
+async function signIn() {
+  const cached = loginOptions && Date.now() - loginOptions.at < 4 * 60_000 ? loginOptions.o : null;
+  loginOptions = null;
+  const o = cached ?? (await api("POST", "/api/auth/login/options", {}));
+  const publicKey = {
+    ...o,
+    challenge: b64uToBuf(o.challenge),
+    allowCredentials: (o.allowCredentials || []).map((c) => ({ ...c, id: b64uToBuf(c.id) })),
+  };
+  const cred = await navigator.credentials.get({ publicKey });
+  const r = await api("POST", "/api/auth/login/verify", credToJSON(cred));
+  csrf = r.csrf;
+}
+
+function authErrorText(e) {
+  if (e?.name === "NotAllowedError") return "The passkey request was cancelled or timed out.";
+  if (e?.name === "InvalidStateError") return "This device already has a passkey for Blossom Bridge.";
+  const code = e?.body?.error;
+  if (code === "wrong_setup_code") return "That setup code is not right.";
+  if (code === "setup_code_not_configured") return "The server has no setup code yet. See DEPLOY.md.";
+  if (code === "locked") return `Too many attempts. Try again in ${Math.ceil(e.body.retry_after_s / 60)} minutes.`;
+  if (code === "unknown_passkey") return "This passkey is not registered here.";
+  return "Sign-in did not work. Please try again.";
+}
+
+// ---------- Screens ----------
+function showLogin(setupNeeded) {
+  stopPolling();
+  csrf = null;
+  $("boot").hidden = true;
+  $("app").hidden = true;
+  $("login").hidden = false;
+  $("login-setup").hidden = !setupNeeded;
+  $("login-signin").hidden = !!setupNeeded;
+  if (!window.PublicKeyCredential) $("login-error").textContent = "This browser does not support passkeys.";
+  else if (!setupNeeded) prefetchLogin();
+}
+
+async function showApp() {
+  $("boot").hidden = true;
+  $("login").hidden = true;
+  $("app").hidden = false;
+  try {
+    await refreshOverview();
+  } catch {
+    /* shown by polling */
+  }
+  await selectRoom(state.room);
+  startPolling();
+}
+
+$("btn-signin").addEventListener("click", async () => {
+  $("login-error").textContent = "";
+  try {
+    await signIn();
+    await showApp();
+  } catch (e) {
+    $("login-error").textContent = authErrorText(e);
+    prefetchLogin();
+  }
+});
+
+$("login-setup").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  $("login-error").textContent = "";
+  try {
+    await registerPasskey($("setup-code").value);
+    $("setup-code").value = "";
+    await showApp();
+  } catch (e) {
+    $("login-error").textContent = authErrorText(e);
+  }
+});
+
+$("btn-logout").addEventListener("click", async () => {
+  try {
+    await api("POST", "/api/auth/logout");
+  } catch {
+    /* signed out anyway */
+  }
+  state.msgs.clear();
+  state.lastId.clear();
+  $("message-list").replaceChildren();
+  showLogin(false);
+});
+
+$("btn-add-passkey").addEventListener("click", async () => {
+  try {
+    await registerPasskey(null);
+    flash("Passkey added.");
+  } catch (e) {
+    flash(authErrorText(e));
+  }
+});
+
+// ---------- Rooms ----------
+const roomName = (r) => ROOMS.find((x) => x.room === r).name;
+const lastSeenKey = (r) => "bb.seen." + r;
+
+function agentLive(a) {
+  return a?.seen_ms && state.overview && state.overview.now - a.seen_ms < 2 * 60_000;
+}
+
+function renderRoomList() {
+  const ul = $("room-list");
+  ul.replaceChildren(
+    ...ROOMS.map(({ room, name }) => {
+      const li = document.createElement("li");
+      const b = document.createElement("button");
+      b.type = "button";
+      b.dataset.room = room;
+      if (room === state.room) b.setAttribute("aria-current", "true");
+      const label = document.createElement("span");
+      label.textContent = name;
+      const meta = document.createElement("span");
+      meta.className = "room-meta";
+      const ov = state.overview;
+      const last = ov?.rooms.find((x) => x.room === room)?.last_id ?? 0;
+      const seen = Number(localStorage.getItem(lastSeenKey(room)) || 0);
+      if (room !== state.room && last > seen) {
+        const p = document.createElement("span");
+        p.className = "pill";
+        p.textContent = "new";
+        meta.append(p);
+      }
+      if (room !== 0) {
+        const d = document.createElement("span");
+        const a = ov?.agents.find((x) => x.chat === room);
+        d.className = "dot" + (agentLive(a) ? " live" : "");
+        d.title = agentLive(a) ? "Agent seen recently" : "Agent not seen recently";
+        meta.append(d);
+      }
+      b.append(label, meta);
+      b.addEventListener("click", () => selectRoom(room));
+      li.append(b);
+      return li;
+    }),
+  );
+}
+
+async function selectRoom(room) {
+  state.room = room;
+  localStorage.setItem("bb.room", String(room));
+  state.replyTo = null;
+  renderReplying();
+  $("room-title").textContent = roomName(room);
+  $("btn-connect").hidden = room === 0;
+  renderRoomList();
+  renderHeader();
+  if (!state.msgs.has(room)) {
+    state.msgs.set(room, new Map());
+    const page = await api("GET", `/api/rooms/${room}/messages?limit=50`);
+    addMessages(room, page.messages);
+    state.hasMore.set(room, page.has_more);
+  }
+  renderMessages(true);
+  markSeen();
+  $("input").focus({ preventScroll: true });
+}
+
+function renderHeader() {
+  const room = state.room;
+  const sub = $("room-sub");
+  const bar = $("task-bar");
+  if (room === 0) {
+    const live = (state.overview?.agents || []).filter(agentLive).map((a) => "Agent " + a.chat);
+    sub.textContent = live.length ? "Recently seen: " + live.join(", ") : "Shared with all your agents";
+    bar.hidden = true;
+    return;
+  }
+  const a = state.overview?.agents.find((x) => x.chat === room);
+  if (!a) {
+    sub.textContent = "";
+    bar.hidden = true;
+    return;
+  }
+  const seen = a.seen_ms ? "last seen " + timeAgo(state.overview.now - a.seen_ms) : "agent not connected yet";
+  sub.textContent = a.token_created_ms ? seen : "No agent token yet";
+  const showBar = a.state !== "idle" || a.tasks.length;
+  bar.hidden = !showBar;
+  if (showBar) {
+    const done = a.tasks.filter((t) => t.state === "done").length;
+    $("task-count").textContent = a.tasks.length ? `${done}/${a.tasks.length}` : a.state;
+    const active = a.tasks.find((t) => t.state === "active");
+    $("task-text").textContent = a.message || active?.text || a.state;
+    $("task-list").replaceChildren(
+      ...a.tasks.map((t) => {
+        const li = document.createElement("li");
+        li.className = t.state;
+        li.textContent = t.text + (t.state === "active" ? " (now)" : "");
+        return li;
+      }),
+    );
+  }
+}
+
+$("task-toggle").addEventListener("click", () => {
+  const open = $("task-list").hidden;
+  $("task-list").hidden = !open;
+  $("task-toggle").setAttribute("aria-expanded", String(open));
+});
+
+// ---------- Messages ----------
+function addMessages(room, list) {
+  const map = state.msgs.get(room) ?? new Map();
+  state.msgs.set(room, map);
+  let max = state.lastId.get(room) ?? 0;
+  for (const m of list) {
+    map.set(m.id, m);
+    if (m.id > max) max = m.id;
+  }
+  state.lastId.set(room, max);
+}
+
+function sortedMessages(room) {
+  return [...(state.msgs.get(room)?.values() ?? [])].sort((a, b) => a.id - b.id);
+}
+
+function nearBottom() {
+  const el = $("messages");
+  return el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+}
+
+function scrollToBottom() {
+  const el = $("messages");
+  el.scrollTop = el.scrollHeight;
+}
+
+function renderMessages(forceBottom = false) {
+  const stick = forceBottom || nearBottom();
+  const list = sortedMessages(state.room);
+  $("btn-older").hidden = !state.hasMore.get(state.room);
+  const lastUserIdx = list.map((m) => m.sender).lastIndexOf("user");
+  $("message-list").replaceChildren(
+    ...list.map((m, i) => renderMessage(m, i === list.length - 1 && i > lastUserIdx)),
+  );
+  if (stick) scrollToBottom();
+}
+
+function senderLabel(m) {
+  if (m.sender === "user") return "You";
+  return state.room === 0 ? "Agent " + m.agent : "Agent";
+}
+
+function renderMessage(m, showChoices) {
+  const el = document.createElement("article");
+  el.className = "msg " + m.sender;
+  el.id = "m" + m.id;
+  const meta = document.createElement("div");
+  meta.className = "meta";
+  const who = document.createElement("strong");
+  who.textContent = senderLabel(m);
+  const time = document.createElement("time");
+  time.dateTime = new Date(m.created_ms).toISOString();
+  time.textContent = new Date(m.created_ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  meta.append(who, time);
+  if (m.edited_ms) meta.append(text("span", "edited"));
+  if (m.sender === "user" && state.room !== 0 && m.ack_ms) meta.append(text("span", "read"));
+  const reply = button("Reply", "link", () => {
+    state.replyTo = m;
+    renderReplying();
+    $("input").focus();
+  });
+  meta.append(reply);
+  if (m.sender === "user") meta.append(button("Edit", "link", () => openEdit(m)));
+  el.append(meta);
+
+  if (m.reply_to) {
+    const q = button(`${m.reply_to.sender === "user" ? "You" : "Agent" + (m.reply_to.agent ? " " + m.reply_to.agent : "")}: ${m.reply_to.text}`, "quote", () => jumpTo(m.reply_to.id));
+    el.append(q);
+  }
+  el.append(formatText(m.text));
+  if (showChoices && m.choices?.length) {
+    const box = document.createElement("div");
+    box.className = "choices";
+    for (const c of m.choices) box.append(button(c, "", () => send(c, m.id)));
+    el.append(box);
+  }
+  return el;
+}
+
+function text(tag, s, cls) {
+  const e = document.createElement(tag);
+  e.textContent = s;
+  if (cls) e.className = cls;
+  return e;
+}
+
+function button(label, cls, onClick) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.textContent = label;
+  if (cls) b.className = cls;
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+function jumpTo(id) {
+  const el = document.getElementById("m" + id);
+  if (!el) return flash("That message is further back. Use Show earlier messages.");
+  el.scrollIntoView({ block: "center" });
+  el.classList.add("flash");
+  setTimeout(() => el.classList.remove("flash"), 1500);
+}
+
+// Simple, safe formatting: fenced code, headings, lists, **bold**, `code`, links.
+function formatText(src) {
+  const frag = document.createDocumentFragment();
+  const parts = src.split(/^```[^\n]*\n?/m);
+  parts.forEach((part, i) => {
+    if (i % 2 === 1) {
+      const pre = document.createElement("pre");
+      const code = document.createElement("code");
+      code.textContent = part.replace(/\n$/, "");
+      pre.append(code, button("Copy", "", () => copy(code.textContent)));
+      frag.append(pre);
+      return;
+    }
+    let list = null;
+    let para = [];
+    const flushPara = () => {
+      if (para.length) {
+        const p = document.createElement("p");
+        inline(p, para.join("\n"));
+        frag.append(p);
+        para = [];
+      }
+    };
+    for (const line of part.split("\n")) {
+      const h = /^#{1,3}\s+(.*)$/.exec(line);
+      const ul = /^\s*[-*]\s+(.*)$/.exec(line);
+      const ol = /^\s*\d+[.)]\s+(.*)$/.exec(line);
+      if (h) {
+        flushPara();
+        list = null;
+        const e = document.createElement("h4");
+        inline(e, h[1]);
+        frag.append(e);
+      } else if (ul || ol) {
+        flushPara();
+        const tag = ul ? "UL" : "OL";
+        if (!list || list.tagName !== tag) {
+          list = document.createElement(tag);
+          frag.append(list);
+        }
+        const li = document.createElement("li");
+        inline(li, (ul || ol)[1]);
+        list.append(li);
+      } else if (!line.trim()) {
+        flushPara();
+        list = null;
+      } else {
+        list = null;
+        para.push(line);
+      }
+    }
+    flushPara();
+  });
+  return frag;
+}
+
+function inline(parent, s) {
+  const re = /(\*\*[^*]+\*\*|`[^`]+`|https?:\/\/[^\s<>"')]+)/g;
+  let last = 0;
+  for (const m of s.matchAll(re)) {
+    if (m.index > last) parent.append(s.slice(last, m.index));
+    const t = m[0];
+    if (t.startsWith("**")) parent.append(text("strong", t.slice(2, -2)));
+    else if (t.startsWith("`")) parent.append(text("code", t.slice(1, -1)));
+    else {
+      const a = text("a", t);
+      a.href = t;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      parent.append(a);
+    }
+    last = m.index + t.length;
+  }
+  if (last < s.length) parent.append(s.slice(last));
+}
+
+$("btn-older").addEventListener("click", async () => {
+  const room = state.room;
+  const first = sortedMessages(room)[0];
+  if (!first) return;
+  const el = $("messages");
+  const h = el.scrollHeight;
+  const page = await api("GET", `/api/rooms/${room}/messages?before=${first.id}&limit=50`);
+  const map = state.msgs.get(room);
+  for (const m of page.messages) map.set(m.id, m);
+  state.hasMore.set(room, page.has_more);
+  renderMessages();
+  el.scrollTop = el.scrollHeight - h;
+});
+
+// ---------- Composer ----------
+function renderReplying() {
+  const box = $("replying");
+  box.hidden = !state.replyTo;
+  if (state.replyTo) box.firstElementChild.textContent = "Replying to: " + state.replyTo.text.slice(0, 80);
+}
+$("cancel-reply").addEventListener("click", () => {
+  state.replyTo = null;
+  renderReplying();
+  $("input").focus();
+});
+
+const input = $("input");
+function autosize() {
+  input.style.height = "auto";
+  input.style.height = Math.min(input.scrollHeight, window.innerHeight * 0.4) + "px";
+}
+input.addEventListener("input", autosize);
+input.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !matchMedia("(pointer: coarse)").matches) {
+    e.preventDefault();
+    $("composer").requestSubmit();
+  }
+});
+
+$("composer").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const t = input.value;
+  if (!t.trim()) return;
+  const ok = await send(t, state.replyTo?.id ?? null);
+  if (ok) {
+    input.value = "";
+    autosize();
+    state.replyTo = null;
+    renderReplying();
+  }
+  input.focus();
+});
+
+async function send(t, replyTo) {
+  const room = state.room;
+  $("send").disabled = true;
+  try {
+    const r = await api("POST", `/api/rooms/${room}/messages`, { text: t, ...(replyTo ? { reply_to: replyTo } : {}) });
+    addMessages(room, [r.message]);
+    if (room === state.room) renderMessages(true);
+    markSeen();
+    pollSoon();
+    return true;
+  } catch (e) {
+    flash(e.body?.error === "too_long" ? "That message is too long (4000 characters at most)." : "Could not send. Check your connection.");
+    return false;
+  } finally {
+    $("send").disabled = false;
+  }
+}
+
+// ---------- Edit ----------
+let editing = null;
+function openEdit(m) {
+  editing = m;
+  $("edit-text").value = m.text;
+  $("dlg-edit").showModal();
+}
+$("dlg-edit").addEventListener("close", async () => {
+  const m = editing;
+  editing = null;
+  if ($("dlg-edit").returnValue !== "save" || !m) return;
+  const t = $("edit-text").value;
+  if (!t.trim() || t === m.text) return;
+  try {
+    const r = await api("PATCH", `/api/rooms/${state.room}/messages/${m.id}`, { text: t });
+    addMessages(state.room, [r.message]);
+    renderMessages();
+  } catch {
+    flash("Could not save the edit.");
+  }
+});
+
+// ---------- Agent connection ----------
+$("btn-connect").addEventListener("click", () => {
+  const a = state.overview?.agents.find((x) => x.chat === state.room);
+  $("dc-chat").textContent = roomName(state.room);
+  $("dc-state").textContent = a?.token_created_ms
+    ? `A token is active since ${new Date(a.token_created_ms).toLocaleString()}. Creating a new one turns the old one off.`
+    : "No token yet. Create one and give it to the agent for this chat only.";
+  $("dc-new").hidden = true;
+  $("dc-revoke").hidden = !a?.token_created_ms;
+  $("dlg-connect").showModal();
+});
+
+$("dc-create").addEventListener("click", async () => {
+  const a = state.overview?.agents.find((x) => x.chat === state.room);
+  if (a?.token_created_ms && !confirm("Replace the current token? The agent using it will be disconnected.")) return;
+  try {
+    const r = await api("POST", `/api/rooms/${state.room}/token`);
+    $("dc-url").value = r.base_url;
+    $("dc-token").value = r.token;
+    $("dc-new").hidden = false;
+    $("dc-state").textContent = "New token created.";
+    refreshOverview();
+  } catch {
+    $("dc-state").textContent = "Could not create a token.";
+  }
+});
+
+$("dc-revoke").addEventListener("click", async () => {
+  if (!confirm("Turn off this chat's token? The agent will be disconnected.")) return;
+  await api("DELETE", `/api/rooms/${state.room}/token`);
+  $("dlg-connect").close();
+  refreshOverview();
+});
+
+$("dlg-connect").addEventListener("close", () => {
+  // Do not leave the token in the page.
+  $("dc-token").value = "";
+  $("dc-new").hidden = true;
+});
+
+document.addEventListener("click", (e) => {
+  const id = e.target?.dataset?.copy;
+  if (id) copy($(id).value, e.target);
+});
+
+async function copy(s, btn) {
+  try {
+    await navigator.clipboard.writeText(s);
+    if (btn) {
+      const old = btn.textContent;
+      btn.textContent = "Copied";
+      setTimeout(() => (btn.textContent = old), 1200);
+    } else flash("Copied");
+  } catch {
+    flash("Copy did not work in this browser.");
+  }
+}
+
+// ---------- Polling (visibility aware, with backoff) ----------
+async function refreshOverview() {
+  state.overview = await api("GET", "/api/overview");
+  renderRoomList();
+  renderHeader();
+}
+
+async function poll() {
+  state.pollTimer = null;
+  if (document.hidden || $("app").hidden) return;
+  const room = state.room;
+  let changed = false;
+  try {
+    const since = state.editedSince;
+    const after = state.lastId.get(room) ?? 0;
+    const r = await api("GET", `/api/rooms/${room}/messages?after=${after}&limit=100&edited_since=${since}`);
+    state.editedSince = r.now - 1000;
+    if (r.messages.length || r.edited.length) {
+      changed = true;
+      addMessages(room, [...r.messages, ...r.edited]);
+      if (room === state.room) {
+        renderMessages();
+        markSeen();
+      }
+    }
+    const prev = JSON.stringify(state.overview?.agents);
+    await refreshOverview();
+    if (JSON.stringify(state.overview.agents) !== prev) changed = true;
+    $("banner").hidden = true;
+  } catch (e) {
+    if (e.status === 401) return;
+    $("banner").textContent = "Offline. Retrying.";
+    $("banner").hidden = false;
+  }
+  state.pollDelay = changed ? POLL_MIN : Math.min(state.pollDelay * 1.5, POLL_MAX);
+  schedule();
+}
+
+function schedule() {
+  clearTimeout(state.pollTimer);
+  if (!document.hidden) state.pollTimer = setTimeout(poll, state.pollDelay);
+}
+function pollSoon() {
+  state.pollDelay = POLL_MIN;
+  schedule();
+}
+function startPolling() {
+  state.pollDelay = POLL_MIN;
+  poll();
+}
+function stopPolling() {
+  clearTimeout(state.pollTimer);
+  state.pollTimer = null;
+}
+document.addEventListener("visibilitychange", () => (document.hidden ? stopPolling() : startPolling()));
+window.addEventListener("focus", () => !$("app").hidden && pollSoon());
+
+function markSeen() {
+  const last = state.lastId.get(state.room) ?? 0;
+  localStorage.setItem(lastSeenKey(state.room), String(last));
+}
+
+// ---------- Misc ----------
+let flashTimer;
+function flash(msg) {
+  const b = $("banner");
+  b.textContent = msg;
+  b.hidden = false;
+  clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => (b.hidden = true), 4000);
+}
+
+function timeAgo(ms) {
+  const s = Math.round(ms / 1000);
+  if (s < 60) return "just now";
+  if (s < 3600) return Math.round(s / 60) + " min ago";
+  if (s < 86400) return Math.round(s / 3600) + " h ago";
+  return Math.round(s / 86400) + " d ago";
+}
+
+// Keyboard: Alt+1..4 switches chats.
+document.addEventListener("keydown", (e) => {
+  if (e.altKey && !e.ctrlKey && !e.metaKey && /^[1-4]$/.test(e.key) && !$("app").hidden) {
+    e.preventDefault();
+    selectRoom(ROOMS[Number(e.key) - 1].room);
+  }
+});
+
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+
+(async function boot() {
+  try {
+    const s = await api("GET", "/api/session");
+    if (s.authenticated) {
+      csrf = s.csrf;
+      await showApp();
+    } else showLogin(s.setup_needed);
+  } catch {
+    $("boot").firstElementChild.textContent = "Could not reach the server.";
+  }
+})();

@@ -1,0 +1,110 @@
+import { requireSession } from "./auth";
+import { checkReplyTo, editedSince, getMessage, history, insertMessage, toJson } from "./messages";
+import { Env, HttpError, cleanText, json, optInt, randomToken, readJson, sha256 } from "./util";
+
+export const USER_TEXT_MAX = 4000;
+
+function roomOf(s: string): number {
+  const n = Number(s);
+  if (!Number.isInteger(n) || n < 0 || n > 3) throw new HttpError(404, "not_found");
+  return n;
+}
+
+export async function handleHuman(req: Request, env: Env, path: string, url: URL): Promise<Response> {
+  await requireSession(req, env);
+
+  if (path === "/api/overview" && req.method === "GET") {
+    // One index seek per room (a GROUP BY would scan every message).
+    const [r0, r1, r2, r3, status, tokens] = await env.DB.batch<Record<string, unknown>>([
+      ...[0, 1, 2, 3].map((room) => env.DB.prepare("SELECT ?1 AS room, MAX(id) AS last_id FROM messages WHERE room = ?1").bind(room)),
+      env.DB.prepare("SELECT chat, state, message, tasks, updated_ms, seen_ms FROM agent_status ORDER BY chat"),
+      env.DB.prepare("SELECT chat, created_ms FROM agent_tokens"),
+    ]);
+    const lastBy = new Map([r0, r1, r2, r3].flatMap((x) => x.results).map((r) => [r.room as number, r.last_id as number]));
+    const tokenBy = new Map(tokens.results.map((r) => [r.chat as number, r.created_ms as number]));
+    return json({
+      now: Date.now(),
+      rooms: [0, 1, 2, 3].map((room) => ({ room, last_id: lastBy.get(room) ?? 0 })),
+      agents: status.results.map((s) => ({
+        chat: s.chat,
+        state: s.state,
+        message: s.message,
+        tasks: JSON.parse(s.tasks as string),
+        updated_ms: s.updated_ms,
+        seen_ms: s.seen_ms,
+        token_created_ms: tokenBy.get(s.chat as number) ?? null,
+      })),
+    });
+  }
+
+  let m = /^\/api\/rooms\/(\d)\/messages$/.exec(path);
+  if (m) {
+    const room = roomOf(m[1]);
+    if (req.method === "GET") {
+      const after = optInt(url.searchParams.get("after"), "after");
+      const before = optInt(url.searchParams.get("before"), "before", 1);
+      const limit = optInt(url.searchParams.get("limit"), "limit", 1, 100) ?? 50;
+      const editedAfter = optInt(url.searchParams.get("edited_since"), "edited_since");
+      const page = await history(env, room, after, before, limit);
+      const edited = editedAfter !== null ? await editedSince(env, room, editedAfter) : [];
+      return json({ ...page, edited, now: Date.now() });
+    }
+    if (req.method === "POST") {
+      const body = await readJson(req);
+      const text = cleanText(body.text, "text", USER_TEXT_MAX);
+      const reply_to = optInt(body.reply_to, "reply_to", 1);
+      await checkReplyTo(env, room, reply_to);
+      const msg = await insertMessage(env, { room, sender: "user", agent: null, text, choices: null, reply_to });
+      return json({ ok: true, message: msg });
+    }
+    throw new HttpError(405, "method_not_allowed");
+  }
+
+  m = /^\/api\/rooms\/(\d)\/messages\/(\d+)$/.exec(path);
+  if (m && req.method === "PATCH") {
+    const room = roomOf(m[1]);
+    const id = Number(m[2]);
+    const body = await readJson(req);
+    const text = cleanText(body.text, "text", USER_TEXT_MAX);
+    const existing = await getMessage(env, id);
+    if (!existing || existing.room !== room) throw new HttpError(404, "not_found");
+    if (existing.sender !== "user") throw new HttpError(403, "not_yours");
+    const now = Date.now();
+    const stmts = [
+      env.DB.prepare(
+        `UPDATE messages SET text = ?1, edited_ms = ?2,
+           read_before_edit = CASE WHEN ack_ms IS NOT NULL THEN 1 ELSE read_before_edit END,
+           ack_ms = NULL WHERE id = ?3`,
+      ).bind(text, now, id),
+    ];
+    if (room === 0) {
+      for (const a of [1, 2, 3]) {
+        stmts.push(env.DB.prepare("INSERT OR IGNORE INTO together_unread (agent, message_id) VALUES (?1, ?2)").bind(a, id));
+      }
+    }
+    await env.DB.batch(stmts);
+    return json({ ok: true, message: toJson((await getMessage(env, id))!) });
+  }
+
+  m = /^\/api\/rooms\/([123])\/token$/.exec(path);
+  if (m && req.method === "POST") {
+    const chat = Number(m[1]);
+    const token = randomToken(32);
+    await env.DB.prepare(
+      `INSERT INTO agent_tokens (chat, token_hash, created_ms) VALUES (?1, ?2, ?3)
+       ON CONFLICT(chat) DO UPDATE SET token_hash = excluded.token_hash, created_ms = excluded.created_ms`,
+    )
+      .bind(chat, await sha256(token), Date.now())
+      .run();
+    // Shown once. The server keeps only its hash.
+    return json({ ok: true, chat, token, base_url: env.ORIGIN + "/api/agent" });
+  }
+
+  m = /^\/api\/rooms\/([123])\/token$/.exec(path);
+  if (m && req.method === "DELETE") {
+    await env.DB.prepare("DELETE FROM agent_tokens WHERE chat = ?1").bind(Number(m[1])).run();
+    return json({ ok: true });
+  }
+
+  throw new HttpError(404, "not_found");
+}

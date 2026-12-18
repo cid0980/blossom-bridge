@@ -1,0 +1,25 @@
+# Blossom Bridge web app: one Worker serves the PWA (public/) and the API (/api/*).
+# No secrets in this file. SETUP_CODE is set with `wrangler secret put` (remote)
+# or in .dev.vars (local, gitignored).
+name = "blossom-bridge-web"
+main = "src/index.ts"
+compatibility_date = "2026-08-15"
+
+[assets]
+directory = "public"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "blossom-bridge"
+# Replace with the id printed by `wrangler d1 create blossom-bridge` before deploying.
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[vars]
+RP_NAME = "Blossom Bridge"
+# For local development. Override these for your deployed hostname (see DEPLOY.md).
+RP_ID = "localhost"
+ORIGIN = "http://localhost:8787"
