@@ -21,6 +21,9 @@ backend. The Android app in `app/` stays as it is.
   agent/status, together/*).
 - **Wrong tokens:** 5 in a minute lock that client address for 10 minutes. This is
   per address, unlike the Android app's global lock, so a stranger can't lock you out.
+- **Core chat parity:** urgent flags, room-scoped search, owner-wide saved prompts, combined
+  private/Together listening and four Together replies per agent after each owner message.
+  Saved prompts are inserted into the draft and never sent automatically.
 - **Pictures/attachments:** not supported yet (text only). D1 rows max out at 2 MB,
   and R2 needs billing details, so this waits for an explicit decision.
 - **Quotas:** `chat/listen` polls D1 every 3 s for at most 25 s (the Free plan allows
@@ -35,6 +38,8 @@ See `DEPLOY.md` for sources.
 ## Status
 - Deployed to the owner's workers.dev address, with D1 migrations applied.
 - Owner passkey sign-in works on the live site (tested in desktop Chrome).
+- Core parity code adds urgent flags, search, saved prompts and Together listen/turn routes,
+  with regression tests and a webapp job in GitHub Actions. Device verification is still needed.
 - Next: test an Arena agent against Chat 1, set up the iPhone (Safari, Add to Home
   Screen), and decide on attachments and notifications.
 

@@ -116,6 +116,12 @@ export function optInt(v: unknown, field: string, min = 0, max = Number.MAX_SAFE
   return n;
 }
 
+export function optBool(v: unknown, field: string): boolean | null {
+  if (v === undefined || v === null) return null;
+  if (typeof v !== "boolean") throw new HttpError(400, "invalid", { field });
+  return v;
+}
+
 export function idList(v: unknown, max = 90): number[] {
   if (!Array.isArray(v) || v.length === 0 || v.length > max) throw new HttpError(400, "invalid", { field: "ids" });
   for (const x of v) {

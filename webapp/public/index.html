@@ -52,13 +52,28 @@
           <h2 id="room-title">Chat 1</h2>
           <p id="room-sub" class="muted small"></p>
         </div>
-        <button id="btn-connect" type="button">Agent connection</button>
+        <div class="head-actions">
+          <button id="btn-search" type="button" aria-expanded="false" aria-controls="search-panel">Search</button>
+          <button id="btn-connect" type="button">Agent connection</button>
+        </div>
       </header>
       <div id="task-bar" hidden>
         <button id="task-toggle" type="button" aria-expanded="false">
           <span id="task-count" class="pill"></span><span id="task-text"></span>
         </button>
         <ol id="task-list" hidden></ol>
+      </div>
+      <div id="search-panel" hidden>
+        <div class="row">
+          <label for="search-input" class="visually-hidden">Search this chat</label>
+          <input id="search-input" type="search" maxlength="200" placeholder="Search this chat" autocomplete="off">
+          <button id="search-close" type="button">Close</button>
+        </div>
+        <div class="row search-nav">
+          <button id="search-newer" type="button">Newer</button>
+          <span id="search-count" class="muted small" role="status"></span>
+          <button id="search-older" type="button">Older</button>
+        </div>
       </div>
       <div id="messages" tabindex="0" aria-label="Messages">
         <button id="btn-older" type="button" class="link" hidden>Show earlier messages</button>
@@ -70,9 +85,33 @@
         <div class="row">
           <label for="input" class="visually-hidden">Message</label>
           <textarea id="input" rows="1" maxlength="4000" placeholder="Message" enterkeyhint="send"></textarea>
+          <button id="urgent-toggle" class="urgent-toggle" type="button" aria-pressed="false" title="Mark this message urgent">Urgent</button>
           <button id="send" class="primary" type="submit">Send</button>
         </div>
+        <div class="composer-tools">
+          <button id="btn-prompts" class="link" type="button" aria-expanded="false" aria-controls="prompts-panel">Saved prompts</button>
+        </div>
       </form>
+      <section id="prompts-panel" aria-label="Saved prompts" hidden>
+        <div class="row panel-head">
+          <strong>Saved prompts</strong>
+          <button id="prompts-close" type="button">Close</button>
+        </div>
+        <p class="muted small">Prompts are shared across chats. Using one inserts it into your draft; it does not send.</p>
+        <button id="prompt-new" type="button">New prompt</button>
+        <div id="prompt-editor" hidden>
+          <label for="prompt-name">Name</label>
+          <input id="prompt-name" maxlength="80" autocomplete="off">
+          <label for="prompt-text">Prompt</label>
+          <textarea id="prompt-text" rows="4" maxlength="4000"></textarea>
+          <div class="actions">
+            <button id="prompt-cancel" type="button">Cancel</button>
+            <button id="prompt-save" class="primary" type="button">Save prompt</button>
+          </div>
+        </div>
+        <ul id="prompt-list" class="prompt-list" role="list"></ul>
+        <p id="prompt-msg" class="muted small" role="status"></p>
+      </section>
     </section>
   </div>
 

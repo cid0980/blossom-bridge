@@ -23,8 +23,15 @@ const state = {
   pollDelay: POLL_MIN,
   pollTimer: null,
   editedSince: Date.now(),
+  urgent: false,
 };
 if (!ROOMS.some((r) => r.room === state.room)) state.room = 1;
+
+const searchState = { query: "", ids: [], index: 0, hasMore: false, timer: null };
+let savedPrompts = [];
+let editingPromptId = null;
+let promptDeleteId = null;
+let promptDeleteTimer = null;
 
 // ---------- API ----------
 class ApiError extends Error {
@@ -320,6 +327,9 @@ function renderRoomList() {
 }
 
 async function selectRoom(room) {
+  closeSearch(false);
+  state.urgent = false;
+  renderUrgent();
   state.room = room;
   localStorage.setItem("bb.room", String(room));
   state.replyTo = null;
@@ -382,15 +392,16 @@ $("task-toggle").addEventListener("click", () => {
 });
 
 // ---------- Messages ----------
-function addMessages(room, list) {
+function addMessages(room, list, advanceCursor = true) {
   const map = state.msgs.get(room) ?? new Map();
   state.msgs.set(room, map);
   let max = state.lastId.get(room) ?? 0;
   for (const m of list) {
     map.set(m.id, m);
-    if (m.id > max) max = m.id;
+    if (advanceCursor && m.id > max) max = m.id;
   }
-  state.lastId.set(room, max);
+  // Search is a side view: its results must not make polling skip unrelated messages.
+  if (advanceCursor) state.lastId.set(room, max);
 }
 
 function sortedMessages(room) {
@@ -416,6 +427,7 @@ function renderMessages(forceBottom = false) {
     ...list.map((m, i) => renderMessage(m, i === list.length - 1 && i > lastUserIdx)),
   );
   if (stick) scrollToBottom();
+  if (!$("search-panel").hidden) updateSearchCurrent(false);
 }
 
 function senderLabel(m) {
@@ -427,6 +439,8 @@ function renderMessage(m, showChoices) {
   const el = document.createElement("article");
   el.className = "msg " + m.sender;
   el.id = "m" + m.id;
+  if (m.urgent) el.classList.add("urgent");
+  if (searchState.query && searchState.ids.includes(m.id)) el.classList.add("search-hit");
   const meta = document.createElement("div");
   meta.className = "meta";
   const who = document.createElement("strong");
@@ -436,6 +450,7 @@ function renderMessage(m, showChoices) {
   time.textContent = new Date(m.created_ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   meta.append(who, time);
   if (m.edited_ms) meta.append(text("span", "edited"));
+  if (m.urgent) meta.append(text("span", "urgent", "urgent-label"));
   if (m.sender === "user" && state.room !== 0 && m.ack_ms) meta.append(text("span", "read"));
   const reply = button("Reply", "link", () => {
     state.replyTo = m;
@@ -454,7 +469,7 @@ function renderMessage(m, showChoices) {
   if (showChoices && m.choices?.length) {
     const box = document.createElement("div");
     box.className = "choices";
-    for (const c of m.choices) box.append(button(c, "", () => send(c, m.id)));
+    for (const c of m.choices) box.append(button(c, "", () => send(c, m.id, state.urgent)));
     el.append(box);
   }
   return el;
@@ -483,6 +498,115 @@ function jumpTo(id) {
   el.classList.add("flash");
   setTimeout(() => el.classList.remove("flash"), 1500);
 }
+
+// ---------- Inline chat search ----------
+function updateSearchCount() {
+  const total = searchState.ids.length;
+  $("search-count").textContent = total
+    ? `${searchState.index + 1} / ${total}${searchState.hasMore ? "+" : ""}`
+    : (searchState.query ? "No matches" : "");
+  $("search-newer").disabled = searchState.index <= 0;
+  $("search-older").disabled = !total || (searchState.index >= total - 1 && !searchState.hasMore);
+}
+
+function updateSearchCurrent(shouldJump) {
+  document.querySelectorAll(".msg.search-current").forEach((el) => el.classList.remove("search-current"));
+  updateSearchCount();
+  if (!searchState.ids.length) return;
+  const el = document.getElementById("m" + searchState.ids[searchState.index]);
+  if (!el) {
+    if (shouldJump) flash("That match is not loaded yet.");
+    return;
+  }
+  el.classList.add("search-current");
+  if (shouldJump) jumpTo(searchState.ids[searchState.index]);
+}
+
+function closeSearch(render = true) {
+  clearTimeout(searchState.timer);
+  searchState.query = "";
+  searchState.ids = [];
+  searchState.index = 0;
+  searchState.hasMore = false;
+  $("search-panel").hidden = true;
+  $("search-input").value = "";
+  $("btn-search").setAttribute("aria-expanded", "false");
+  if (render) renderMessages();
+}
+
+$("btn-search").addEventListener("click", () => {
+  if (!$("search-panel").hidden) return closeSearch();
+  $("search-panel").hidden = false;
+  $("btn-search").setAttribute("aria-expanded", "true");
+  $("search-input").focus();
+  updateSearchCount();
+});
+$("search-close").addEventListener("click", () => closeSearch());
+
+async function runSearch() {
+  const room = state.room;
+  const query = $("search-input").value.trim();
+  searchState.query = query;
+  searchState.ids = [];
+  searchState.index = 0;
+  searchState.hasMore = false;
+  if (!query) {
+    renderMessages();
+    return;
+  }
+  try {
+    const r = await api("GET", `/api/rooms/${room}/search?q=${encodeURIComponent(query)}&limit=100`);
+    if (room !== state.room || query !== searchState.query) return;
+    searchState.ids = r.messages.map((m) => m.id);
+    searchState.hasMore = r.has_more;
+    addMessages(room, r.messages, false);
+    renderMessages();
+    updateSearchCurrent(true);
+  } catch {
+    if (query === searchState.query) flash("Search did not work. Check your connection.");
+  }
+}
+
+$("search-input").addEventListener("input", () => {
+  clearTimeout(searchState.timer);
+  searchState.timer = setTimeout(runSearch, 300);
+});
+$("search-input").addEventListener("search", runSearch);
+
+$("search-newer").addEventListener("click", () => {
+  if (searchState.index > 0) {
+    searchState.index--;
+    updateSearchCurrent(true);
+  }
+});
+
+$("search-older").addEventListener("click", async () => {
+  if (searchState.index < searchState.ids.length - 1) {
+    searchState.index++;
+    updateSearchCurrent(true);
+    return;
+  }
+  if (!searchState.hasMore || !searchState.ids.length) return;
+  const room = state.room;
+  const query = searchState.query;
+  const before = searchState.ids[searchState.ids.length - 1];
+  $("search-older").disabled = true;
+  try {
+    const r = await api("GET", `/api/rooms/${room}/search?q=${encodeURIComponent(query)}&limit=100&before=${before}`);
+    if (room !== state.room || query !== searchState.query) return;
+    const previousCount = searchState.ids.length;
+    const fresh = r.messages.filter((m) => !searchState.ids.includes(m.id));
+    addMessages(room, r.messages, false);
+    searchState.ids.push(...fresh.map((m) => m.id));
+    searchState.hasMore = r.has_more && fresh.length > 0;
+    if (fresh.length) searchState.index = previousCount;
+    renderMessages();
+    updateSearchCurrent(true);
+  } catch {
+    flash("Could not load older matches.");
+    updateSearchCount();
+  }
+});
 
 // Simple, safe formatting: fenced code, headings, lists, **bold**, `code`, links.
 function formatText(src) {
@@ -575,6 +699,17 @@ $("btn-older").addEventListener("click", async () => {
 });
 
 // ---------- Composer ----------
+function renderUrgent() {
+  $("urgent-toggle").setAttribute("aria-pressed", String(state.urgent));
+  $("urgent-toggle").title = state.urgent ? "Urgent is on for the next message" : "Mark this message urgent";
+}
+
+$("urgent-toggle").addEventListener("click", () => {
+  state.urgent = !state.urgent;
+  renderUrgent();
+  $("input").focus();
+});
+
 function renderReplying() {
   const box = $("replying");
   box.hidden = !state.replyTo;
@@ -603,22 +738,28 @@ $("composer").addEventListener("submit", async (e) => {
   e.preventDefault();
   const t = input.value;
   if (!t.trim()) return;
-  const ok = await send(t, state.replyTo?.id ?? null);
+  const ok = await send(t, state.replyTo?.id ?? null, state.urgent);
   if (ok) {
     input.value = "";
     autosize();
     state.replyTo = null;
+    state.urgent = false;
     renderReplying();
+    renderUrgent();
   }
   input.focus();
 });
 
-async function send(t, replyTo) {
+async function send(t, replyTo, urgent = false) {
   const room = state.room;
   $("send").disabled = true;
   try {
-    const r = await api("POST", `/api/rooms/${room}/messages`, { text: t, ...(replyTo ? { reply_to: replyTo } : {}) });
+    const r = await api("POST", `/api/rooms/${room}/messages`, { text: t, urgent, ...(replyTo ? { reply_to: replyTo } : {}) });
     addMessages(room, [r.message]);
+    if (urgent) {
+      state.urgent = false;
+      renderUrgent();
+    }
     if (room === state.room) renderMessages(true);
     markSeen();
     pollSoon();
@@ -710,6 +851,131 @@ async function copy(s, btn) {
     flash("Copy did not work in this browser.");
   }
 }
+
+// ---------- Saved prompts, shared by every room ----------
+function closePromptEditor() {
+  editingPromptId = null;
+  $("prompt-editor").hidden = true;
+  $("prompt-new").hidden = false;
+  $("prompt-name").value = "";
+  $("prompt-text").value = "";
+}
+
+function openPromptEditor(prompt = null) {
+  editingPromptId = prompt?.id ?? null;
+  $("prompt-name").value = prompt?.name ?? "";
+  $("prompt-text").value = prompt?.text ?? "";
+  $("prompt-editor").hidden = false;
+  $("prompt-new").hidden = true;
+  $("prompt-msg").textContent = "";
+  $("prompt-name").focus();
+}
+
+function closePrompts() {
+  $("prompts-panel").hidden = true;
+  $("btn-prompts").setAttribute("aria-expanded", "false");
+  closePromptEditor();
+  promptDeleteId = null;
+  clearTimeout(promptDeleteTimer);
+}
+
+function promptError(e) {
+  const code = e?.body?.error;
+  if (code === "name_exists") return "That prompt name is already used.";
+  if (code === "prompt_limit") return "You can save at most 100 prompts.";
+  if (code === "too_long") return "That prompt is too long.";
+  return "Could not save the prompt. Check your connection.";
+}
+
+function renderPromptList() {
+  if (!savedPrompts.length) {
+    $("prompt-list").replaceChildren(text("li", "No saved prompts yet.", "muted small"));
+    return;
+  }
+  $("prompt-list").replaceChildren(...savedPrompts.map((p) => {
+    const li = document.createElement("li");
+    li.append(text("strong", p.name, "prompt-name"));
+    li.append(text("span", p.text.length > 180 ? p.text.slice(0, 180) + "…" : p.text, "prompt-preview muted small"));
+    const actions = document.createElement("div");
+    actions.className = "prompt-actions";
+    actions.append(button("Use", "", () => {
+      input.value = p.text;
+      autosize();
+      closePrompts();
+      input.focus();
+      flash("Prompt inserted. Review it and tap Send when ready.");
+    }));
+    actions.append(button("Edit", "", () => openPromptEditor(p)));
+    actions.append(button(promptDeleteId === p.id ? "Confirm delete" : "Delete", "danger", async () => {
+      if (promptDeleteId !== p.id) {
+        promptDeleteId = p.id;
+        clearTimeout(promptDeleteTimer);
+        promptDeleteTimer = setTimeout(() => {
+          promptDeleteId = null;
+          renderPromptList();
+        }, 4000);
+        renderPromptList();
+        return;
+      }
+      clearTimeout(promptDeleteTimer);
+      promptDeleteId = null;
+      try {
+        await api("DELETE", `/api/prompts/${p.id}`);
+        if (editingPromptId === p.id) closePromptEditor();
+        await loadPrompts();
+        $("prompt-msg").textContent = "Prompt deleted.";
+      } catch (e) {
+        $("prompt-msg").textContent = promptError(e);
+      }
+    }));
+    li.append(actions);
+    return li;
+  }));
+}
+
+async function loadPrompts() {
+  const r = await api("GET", "/api/prompts");
+  savedPrompts = r.prompts;
+  renderPromptList();
+}
+
+$("btn-prompts").addEventListener("click", async () => {
+  if (!$("prompts-panel").hidden) return closePrompts();
+  $("prompts-panel").hidden = false;
+  $("btn-prompts").setAttribute("aria-expanded", "true");
+  $("prompt-msg").textContent = "";
+  try {
+    await loadPrompts();
+  } catch {
+    $("prompt-msg").textContent = "Could not load saved prompts.";
+  }
+});
+$("prompts-close").addEventListener("click", closePrompts);
+$("prompt-new").addEventListener("click", () => openPromptEditor());
+$("prompt-cancel").addEventListener("click", closePromptEditor);
+$("prompt-save").addEventListener("click", async () => {
+  const name = $("prompt-name").value.trim();
+  const promptText = $("prompt-text").value;
+  if (!name || !promptText.trim()) {
+    $("prompt-msg").textContent = "Enter both a name and a prompt.";
+    return;
+  }
+  $("prompt-save").disabled = true;
+  try {
+    if (editingPromptId === null) {
+      await api("POST", "/api/prompts", { name, text: promptText });
+    } else {
+      await api("PATCH", `/api/prompts/${editingPromptId}`, { name, text: promptText });
+    }
+    closePromptEditor();
+    await loadPrompts();
+    $("prompt-msg").textContent = "Prompt saved.";
+  } catch (e) {
+    $("prompt-msg").textContent = promptError(e);
+  } finally {
+    $("prompt-save").disabled = false;
+  }
+});
 
 // ---------- Polling (visibility aware, with backoff) ----------
 async function refreshOverview() {

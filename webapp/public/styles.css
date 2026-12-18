@@ -107,3 +107,28 @@ dialog::backdrop { background: rgb(0 0 0 / .4); }
 .pk-list { list-style: none; padding: 0; margin: 0; }
 .pk-list li { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--border); }
 .dlg h4 { margin: 14px 0 6px; }
+
+/* Core chat parity controls. */
+.head-actions { display: flex; gap: 6px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
+#search-panel { padding: 8px 16px; border-bottom: 1px solid var(--border); background: var(--surface-2); }
+.search-nav { align-items: center; justify-content: space-between; margin-top: 6px; }
+#search-count { min-width: 80px; text-align: center; }
+.composer-tools { display: flex; justify-content: flex-start; padding-top: 4px; }
+#urgent-toggle[aria-pressed="true"] { background: var(--danger); border-color: var(--danger); color: #fff; }
+.msg.urgent { border-left: 4px solid var(--danger); }
+.urgent-label { color: var(--danger); font-weight: 700; text-transform: uppercase; }
+.msg.search-hit { outline: 2px solid var(--accent); outline-offset: 2px; }
+.msg.search-current { outline-width: 4px; }
+#prompts-panel { max-height: 45dvh; overflow-y: auto; padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--border); background: var(--surface-2); }
+.panel-head { align-items: center; justify-content: space-between; }
+#prompt-editor { margin-top: 10px; }
+.prompt-list { list-style: none; padding: 0; margin: 10px 0 0; }
+.prompt-list li { padding: 10px 0; border-top: 1px solid var(--border); }
+.prompt-list .prompt-name { display: block; }
+.prompt-list .prompt-preview { display: block; margin: 3px 0 7px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.prompt-list .prompt-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+
+@media (max-width: 799px) {
+  .head-actions button { padding: 6px 8px; font-size: 13px; }
+  #urgent-toggle { padding: 8px; }
+}

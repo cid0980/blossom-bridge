@@ -258,3 +258,119 @@ describe("passkeys and sessions settings", () => {
     expect((await human(s, "GET", "/api/overview")).status).toBe(401);
   });
 });
+
+describe("core chat parity", () => {
+  it("carries urgent flags and compatible message metadata", async () => {
+    const created = await body(await human(s, "POST", "/api/rooms/1/messages", { text: "urgent parity", urgent: true }));
+    expect(created.message).toMatchObject({ text: "urgent parity", urgent: true, from: "user", acknowledged: false });
+    expect(created.message.time_ms).toBe(created.message.created_ms);
+    const unread = await body(await agent(t[1], "GET", "/chat/unread", undefined, ip));
+    expect(unread.messages.find((m: J) => m.id === created.message.id).urgent).toBe(true);
+    expect((await human(s, "POST", "/api/rooms/1/messages", { text: "bad flag", urgent: "yes" })).status).toBe(400);
+    const normal = await body(await human(s, "POST", "/api/rooms/1/messages", { text: "normal parity" }));
+    expect(normal.message.urgent).toBe(false);
+  });
+
+  it("searches case-insensitively within only the requested room, newest first", async () => {
+    await human(s, "POST", "/api/rooms/1/messages", { text: "Needle-Parity first" });
+    await human(s, "POST", "/api/rooms/2/messages", { text: "needle-parity other room" });
+    await human(s, "POST", "/api/rooms/1/messages", { text: "second NEEDLE-PARITY match" });
+    const r = await body(await human(s, "GET", "/api/rooms/1/search?q=needle-parity"));
+    expect(r.messages.map((m: J) => m.text)).toEqual(["second NEEDLE-PARITY match", "Needle-Parity first"]);
+    expect(r.messages.every((m: J) => !m.text.includes("other room"))).toBe(true);
+    const firstPage = await body(await human(s, "GET", "/api/rooms/1/search?q=needle-parity&limit=1"));
+    expect(firstPage.messages[0].text).toBe("second NEEDLE-PARITY match");
+    expect(firstPage.has_more).toBe(true);
+    const olderPage = await body(await human(s, "GET", `/api/rooms/1/search?q=needle-parity&limit=1&before=${firstPage.messages[0].id}`));
+    expect(olderPage.messages[0].text).toBe("Needle-Parity first");
+    expect(olderPage.has_more).toBe(false);
+    expect((await human(s, "GET", "/api/rooms/1/search")).status).toBe(400);
+    expect((await human(s, "GET", "/api/rooms/1/search?q=x&limit=500")).status).toBe(400);
+  });
+
+  it("creates, lists, edits and deletes saved prompts with unique names", async () => {
+    await env.DB.prepare("DELETE FROM saved_prompts").run();
+    expect((await human(s, "POST", "/api/prompts", { name: "", text: "x" })).status).toBe(400);
+    const created = await body(await human(s, "POST", "/api/prompts", { name: "Greeting", text: "Hello from a prompt" }));
+    expect(created.prompt).toMatchObject({ name: "Greeting", text: "Hello from a prompt" });
+    expect((await human(s, "POST", "/api/prompts", { name: "greeting", text: "duplicate" })).status).toBe(409);
+    const list = await body(await human(s, "GET", "/api/prompts"));
+    expect(list.prompts.map((p: J) => p.name)).toEqual(["Greeting"]);
+    const updated = await body(await human(s, "PATCH", `/api/prompts/${created.prompt.id}`, { name: "Welcome", text: "Updated text" }));
+    expect(updated.prompt).toMatchObject({ name: "Welcome", text: "Updated text" });
+    expect((await human(s, "DELETE", `/api/prompts/${created.prompt.id}`)).status).toBe(200);
+    expect((await human(s, "DELETE", `/api/prompts/${created.prompt.id}`)).status).toBe(404);
+  });
+
+  it("caps saved prompts at 100", async () => {
+    await env.DB.prepare("DELETE FROM saved_prompts").run();
+    const stmts = Array.from({ length: 100 }, (_, i) =>
+      env.DB.prepare("INSERT INTO saved_prompts (name, text, created_ms, updated_ms) VALUES (?1, 'x', ?2, ?2)")
+        .bind("prompt-" + i, Date.now()),
+    );
+    await env.DB.batch(stmts);
+    const r = await human(s, "POST", "/api/prompts", { name: "one-too-many", text: "x" });
+    expect(r.status).toBe(409);
+    expect((await body(r)).error).toBe("prompt_limit");
+  });
+
+  it("listens to private chat and Together together, and Together alone", async () => {
+    const privateBefore = await body(await agent(t[1], "GET", "/chat/unread", undefined, ip));
+    if (privateBefore.messages.length) {
+      await agent(t[1], "POST", "/chat/ack", { ids: privateBefore.messages.map((m: J) => m.id) }, ip);
+    }
+    const togetherBefore = await body(await agent(t[1], "GET", "/together/unread", undefined, ip));
+    if (togetherBefore.messages.length) {
+      await agent(t[1], "POST", "/together/ack", { ids: togetherBefore.messages.map((m: J) => m.id) }, ip);
+    }
+
+    const privateMessage = (await body(await human(s, "POST", "/api/rooms/1/messages", { text: "private listen parity" }))).message;
+    const togetherMessage = (await body(await human(s, "POST", "/api/rooms/0/messages", { text: "together listen parity" }))).message;
+    const got = await body(await agent(t[1], "POST", "/chat/listen", {
+      after: 0,
+      together: true,
+      together_after: 0,
+      timeout_ms: 20000,
+    }, ip));
+    expect(got.messages.some((m: J) => m.id === privateMessage.id)).toBe(true);
+    expect(got.together.some((m: J) => m.id === togetherMessage.id)).toBe(true);
+    expect(got.turns_left).toBeTypeOf("number");
+
+    await agent(t[1], "POST", "/chat/ack", { ids: [privateMessage.id] }, ip);
+    await agent(t[1], "POST", "/together/ack", { ids: [togetherMessage.id] }, ip);
+    const empty = await body(await agent(t[1], "POST", "/chat/listen", {
+      after: privateMessage.id,
+      together: true,
+      together_after: togetherMessage.id,
+      timeout_ms: 2500,
+    }, ip));
+    expect(empty).toMatchObject({ messages: [], together: [], timed_out: true });
+
+    const aloneMessage = (await body(await human(s, "POST", "/api/rooms/0/messages", { text: "Together alone parity" }))).message;
+    const alone = await body(await agent(t[1], "POST", "/together/listen", { after: togetherMessage.id, timeout_ms: 20000 }, ip));
+    expect(alone.messages.some((m: J) => m.id === aloneMessage.id)).toBe(true);
+  });
+
+  it("enforces four Together replies per agent and resets after an owner message", async () => {
+    await human(s, "POST", "/api/rooms/0/messages", { text: "turn question" });
+    for (let i = 0; i < 4; i++) {
+      const r = await body(await agent(t[1], "POST", "/together/say", { text: "answer " + i }, ip));
+      expect(r.turns_left).toBe(3 - i);
+    }
+    const blocked = await agent(t[1], "POST", "/together/say", { text: "one too many" }, ip);
+    expect(blocked.status).toBe(400);
+    const blockedBody = await body(blocked);
+    expect(blockedBody.error).toBe("turn_limit");
+    expect(blockedBody.turns_left).toBe(0);
+
+    // Another agent and private replies are not blocked by Agent 1's limit.
+    expect((await agent(t[2], "POST", "/together/say", { text: "agent two can write" }, ip)).status).toBe(200);
+    expect((await agent(t[1], "POST", "/chat/reply", { text: "private still works" }, ip)).status).toBe(200);
+
+    await human(s, "POST", "/api/rooms/0/messages", { text: "next owner question" });
+    const reset = await body(await agent(t[1], "POST", "/together/say", { text: "reset answer" }, ip));
+    expect(reset.turns_left).toBe(3);
+    const unread = await body(await agent(t[1], "GET", "/together/unread", undefined, ip));
+    expect(unread.turns_left).toBe(3);
+  });
+});

@@ -12,7 +12,11 @@ from the same origin, with chat data in Cloudflare D1.
 - **Chat 1, Chat 2, Chat 3** — private chats, each with its own agent token. A token reaches
   its own chat and Together only (tested).
 - **Together** — shared by you and all three agents. Agents appear as Agent 1, 2, 3; each
-  agent has its own unread list and acknowledges separately.
+  agent has its own unread list and acknowledges separately. Each agent can write four times
+  after each owner message; `turns_left` reports the remaining turns.
+- **Urgent messages, chat search and saved prompts** — mark a message urgent, find matches
+  within one chat with older/newer navigation, and reuse named prompts across all chats.
+  Using a prompt inserts it into the draft; it never sends automatically.
 - Answer buttons (`choices`), quoting (`reply_to`), editing your own messages (an edit becomes
   unread again for the agent), agent status with a task checklist, safe formatting
   (`**bold**`, `` `code` ``, lists, headings, fenced code with Copy, links).
@@ -46,10 +50,11 @@ Base URL: `https://<your host>/api/agent`. Same shapes as the Android bridge (se
 `README.md`): `GET health`, `GET guide`, `GET chat/unread`, `POST chat/listen`
 (`{"after":0,"timeout_ms":20000}`, max 25 s), `POST chat/ack`, `POST chat/reply`,
 `GET chat/history?after=0`, `GET|POST agent/status`, `GET together/unread`,
-`GET together/history?after=0`, `POST together/ack`, `POST together/say`.
+`GET together/history?after=0`, `POST together/ack`, `POST together/listen`, `POST together/say`.
+`POST chat/listen` also accepts `together:true` and `together_after` to wait for both rooms.
 
 Not carried over (they only make sense on the phone): files/storage routes, the tunnel's
-stand-in route, battery hints, `turns_left`.
+stand-in route and battery hints.
 
 ## Local development
 
@@ -74,6 +79,9 @@ npm test
 ```bash
 npm run typecheck
 ```
+
+GitHub Actions runs these web tests and typechecks, browser JavaScript syntax checks, and the
+existing Android checks. A successful run is not a substitute for testing on a real iPhone.
 
 ## Free-plan budget (checked 2026-12-18 against Cloudflare docs)
 

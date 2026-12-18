@@ -14,21 +14,26 @@ export interface MessageRow {
   edited_ms: number | null;
   ack_ms: number | null;
   read_before_edit: number;
+  urgent: number;
   r_sender: string | null;
   r_agent: number | null;
   r_text: string | null;
 }
 
 const SELECT = `SELECT m.id, m.room, m.sender, m.agent, m.text, m.choices, m.reply_to, m.created_ms,
-  m.edited_ms, m.ack_ms, m.read_before_edit, r.sender AS r_sender, r.agent AS r_agent, r.text AS r_text
+  m.edited_ms, m.ack_ms, m.read_before_edit, m.urgent, r.sender AS r_sender, r.agent AS r_agent, r.text AS r_text
   FROM messages m LEFT JOIN messages r ON r.id = m.reply_to`;
 
 export function toJson(m: MessageRow) {
   const out: Record<string, unknown> = {
     id: m.id,
     sender: m.sender,
+    from: m.sender,
     text: m.text,
     created_ms: m.created_ms,
+    time_ms: m.created_ms,
+    urgent: Boolean(m.urgent),
+    acknowledged: m.sender === "user" ? Boolean(m.ack_ms) : false,
   };
   if (m.agent) out.agent = m.agent;
   if (m.choices) out.choices = JSON.parse(m.choices);
@@ -79,6 +84,20 @@ export async function history(env: Env, room: number, after: number | null, befo
   return { messages: rows.slice(0, lim).map(toJson), has_more };
 }
 
+/** Case-insensitive substring search within one room, newest first. */
+export async function searchMessages(env: Env, room: number, query: string, limit: number, before: number | null = null) {
+  const lim = Math.min(Math.max(limit, 1), PAGE_MAX);
+  const rows = (
+    await env.DB.prepare(
+      `${SELECT} WHERE m.room = ?1 AND instr(lower(m.text), lower(?2)) > 0
+       ${before === null ? "" : "AND m.id < ?4"} ORDER BY m.id DESC LIMIT ?3`,
+    )
+      .bind(room, query, lim + 1, ...(before === null ? [] : [before]))
+      .all<MessageRow>()
+  ).results;
+  return { messages: rows.slice(0, lim).map(toJson), has_more: rows.length > lim };
+}
+
 /** Messages in `room` changed since `sinceMs` (edits), bounded. */
 export async function editedSince(env: Env, room: number, sinceMs: number) {
   const rows = (
@@ -106,15 +125,16 @@ export interface NewMessage {
   text: string;
   choices: string[] | null;
   reply_to: number | null;
+  urgent?: boolean;
 }
 
 export async function insertMessage(env: Env, m: NewMessage) {
   const now = Date.now();
   const row = await env.DB.prepare(
-    `INSERT INTO messages (room, sender, agent, text, choices, reply_to, created_ms)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING id`,
+    `INSERT INTO messages (room, sender, agent, text, choices, reply_to, created_ms, urgent)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) RETURNING id`,
   )
-    .bind(m.room, m.sender, m.agent, m.text, m.choices ? JSON.stringify(m.choices) : null, m.reply_to, now)
+    .bind(m.room, m.sender, m.agent, m.text, m.choices ? JSON.stringify(m.choices) : null, m.reply_to, now, m.urgent ? 1 : 0)
     .first<{ id: number }>();
   const id = row!.id;
   if (m.room === 0) {
@@ -124,6 +144,45 @@ export async function insertMessage(env: Env, m: NewMessage) {
       agents.map((a) => env.DB.prepare("INSERT OR IGNORE INTO together_unread (agent, message_id) VALUES (?1, ?2)").bind(a, id)),
     );
   }
+  return toJson((await getMessage(env, id))!);
+}
+
+export const TOGETHER_TURN_LIMIT = 4;
+
+/** Count only this agent's replies since the latest owner message in Together. */
+export async function togetherTurnsLeft(env: Env, chat: number): Promise<number> {
+  const row = await env.DB.prepare(
+    `SELECT COUNT(*) AS used FROM messages
+     WHERE room = 0 AND sender = 'agent' AND agent = ?1
+       AND id > COALESCE((SELECT MAX(id) FROM messages WHERE room = 0 AND sender = 'user'), 0)`,
+  )
+    .bind(chat)
+    .first<{ used: number }>();
+  return Math.max(0, TOGETHER_TURN_LIMIT - (row?.used ?? 0));
+}
+
+/**
+ * Insert a Together reply only when this agent has a turn left. The counter and
+ * insert are one SQLite statement, so concurrent requests cannot exceed four.
+ */
+export async function insertTogetherAgentMessage(env: Env, m: NewMessage) {
+  const now = Date.now();
+  const row = await env.DB.prepare(
+    `INSERT INTO messages (room, sender, agent, text, choices, reply_to, created_ms, urgent)
+     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+     WHERE (SELECT COUNT(*) FROM messages
+            WHERE room = 0 AND sender = 'agent' AND agent = ?3
+              AND id > COALESCE((SELECT MAX(id) FROM messages WHERE room = 0 AND sender = 'user'), 0)) < ?9
+     RETURNING id`,
+  )
+    .bind(m.room, m.sender, m.agent, m.text, m.choices ? JSON.stringify(m.choices) : null, m.reply_to, now, 0, TOGETHER_TURN_LIMIT)
+    .first<{ id: number }>();
+  if (!row) return null;
+  const id = row.id;
+  const agents = [1, 2, 3].filter((a) => a !== m.agent);
+  await env.DB.batch(
+    agents.map((a) => env.DB.prepare("INSERT OR IGNORE INTO together_unread (agent, message_id) VALUES (?1, ?2)").bind(a, id)),
+  );
   return toJson((await getMessage(env, id))!);
 }
 

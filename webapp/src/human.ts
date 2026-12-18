@@ -1,6 +1,6 @@
 import { requireSession } from "./auth";
-import { checkReplyTo, editedSince, getMessage, history, insertMessage, toJson } from "./messages";
-import { Env, HttpError, cleanText, json, optInt, randomToken, readJson, sha256 } from "./util";
+import { checkReplyTo, editedSince, getMessage, history, insertMessage, searchMessages, toJson } from "./messages";
+import { Env, HttpError, cleanText, json, optBool, optInt, randomToken, readJson, sha256 } from "./util";
 
 export const USER_TEXT_MAX = 4000;
 
@@ -8,6 +8,14 @@ function roomOf(s: string): number {
   const n = Number(s);
   if (!Number.isInteger(n) || n < 0 || n > 3) throw new HttpError(404, "not_found");
   return n;
+}
+
+async function readPrompt(req: Request) {
+  const body = await readJson(req);
+  return {
+    name: cleanText(body.name, "name", 80).trim(),
+    text: cleanText(body.text, "text", USER_TEXT_MAX),
+  };
 }
 
 export async function handleHuman(req: Request, env: Env, path: string, url: URL): Promise<Response> {
@@ -53,11 +61,21 @@ export async function handleHuman(req: Request, env: Env, path: string, url: URL
       const body = await readJson(req);
       const text = cleanText(body.text, "text", USER_TEXT_MAX);
       const reply_to = optInt(body.reply_to, "reply_to", 1);
+      const urgent = optBool(body.urgent, "urgent") ?? false;
       await checkReplyTo(env, room, reply_to);
-      const msg = await insertMessage(env, { room, sender: "user", agent: null, text, choices: null, reply_to });
+      const msg = await insertMessage(env, { room, sender: "user", agent: null, text, choices: null, reply_to, urgent });
       return json({ ok: true, message: msg });
     }
     throw new HttpError(405, "method_not_allowed");
+  }
+
+  m = /^\/api\/rooms\/(\d)\/search$/.exec(path);
+  if (m && req.method === "GET") {
+    const room = roomOf(m[1]);
+    const query = cleanText(url.searchParams.get("q"), "q", 200).trim();
+    const limit = optInt(url.searchParams.get("limit"), "limit", 1, 100) ?? 50;
+    const before = optInt(url.searchParams.get("before"), "before", 1);
+    return json(await searchMessages(env, room, query, limit, before));
   }
 
   m = /^\/api\/rooms\/(\d)\/messages\/(\d+)$/.exec(path);
@@ -84,6 +102,57 @@ export async function handleHuman(req: Request, env: Env, path: string, url: URL
     }
     await env.DB.batch(stmts);
     return json({ ok: true, message: toJson((await getMessage(env, id))!) });
+  }
+
+  if (path === "/api/prompts" && req.method === "GET") {
+    const prompts = (await env.DB.prepare(
+      "SELECT id, name, text, created_ms, updated_ms FROM saved_prompts ORDER BY name, id",
+    ).all()).results;
+    return json({ prompts });
+  }
+
+  if (path === "/api/prompts" && req.method === "POST") {
+    const { name, text } = await readPrompt(req);
+    const now = Date.now();
+    const prompt = await env.DB.prepare(
+      `INSERT INTO saved_prompts (name, text, created_ms, updated_ms)
+       SELECT ?1, ?2, ?3, ?3
+       WHERE NOT EXISTS (SELECT 1 FROM saved_prompts WHERE name = ?1)
+         AND (SELECT COUNT(*) FROM saved_prompts) < 100
+       RETURNING id, name, text, created_ms, updated_ms`,
+    )
+      .bind(name, text, now)
+      .first<Record<string, unknown>>();
+    if (!prompt) {
+      const duplicate = await env.DB.prepare("SELECT 1 FROM saved_prompts WHERE name = ?1").bind(name).first();
+      throw new HttpError(409, duplicate ? "name_exists" : "prompt_limit");
+    }
+    return json({ ok: true, prompt });
+  }
+
+  m = /^\/api\/prompts\/(\d+)$/.exec(path);
+  if (m && req.method === "PATCH") {
+    const id = Number(m[1]);
+    const { name, text } = await readPrompt(req);
+    const prompt = await env.DB.prepare(
+      `UPDATE saved_prompts SET name = ?1, text = ?2, updated_ms = ?3
+       WHERE id = ?4 AND NOT EXISTS (SELECT 1 FROM saved_prompts WHERE name = ?1 AND id <> ?4)
+       RETURNING id, name, text, created_ms, updated_ms`,
+    )
+      .bind(name, text, Date.now(), id)
+      .first<Record<string, unknown>>();
+    if (!prompt) {
+      const exists = await env.DB.prepare("SELECT 1 FROM saved_prompts WHERE id = ?1").bind(id).first();
+      if (!exists) throw new HttpError(404, "not_found");
+      throw new HttpError(409, "name_exists");
+    }
+    return json({ ok: true, prompt });
+  }
+
+  if (m && req.method === "DELETE") {
+    const r = await env.DB.prepare("DELETE FROM saved_prompts WHERE id = ?1").bind(Number(m[1])).run();
+    if (!r.meta.changes) throw new HttpError(404, "not_found");
+    return json({ ok: true });
   }
 
   if (path === "/api/passkeys" && req.method === "GET") {
