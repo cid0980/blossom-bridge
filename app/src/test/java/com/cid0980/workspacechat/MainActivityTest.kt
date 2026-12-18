@@ -322,6 +322,20 @@ class MainActivityTest {
     }
 
     @Test
+    fun savedPromptPanelsOfferThemedEmptyStateAndEditor() {
+        val app = RuntimeEnvironment.getApplication()
+        app.getSharedPreferences("saved_prompts", Context.MODE_PRIVATE).edit().clear().commit()
+        val root = open()
+        text(root, "Saved prompts")!!.performClick()
+        var dialog = ShadowDialog.getLatestDialog().window!!.decorView
+        assertNotNull(text(dialog, "No saved prompts yet. Add one to use it in any chat."))
+        text(dialog, "+ New prompt")!!.performClick()
+        dialog = ShadowDialog.getLatestDialog().window!!.decorView
+        assertNotNull(text(dialog, "New prompt"))
+        assertNotNull(text(dialog, "Save prompt"))
+    }
+
+    @Test
     fun savedPromptIsInsertedWithoutSendingOrErasingTheDraft() {
         val app = RuntimeEnvironment.getApplication()
         app.getSharedPreferences("saved_prompts", Context.MODE_PRIVATE).edit().clear().commit()
@@ -332,10 +346,8 @@ class MainActivityTest {
         input.setText("Draft: ")
         input.setSelection(input.length())
         text(root, "Saved prompts")!!.performClick()
-        val listDialog = ShadowDialog.getLatestDialog() as android.app.AlertDialog
-        val list = listDialog.listView
-        list.performItemClick(list.adapter.getView(0, null, list), 0, 0)
         val dialog = ShadowDialog.getLatestDialog().window!!.decorView
+        assertNotNull(text(dialog, "Status"))
         text(dialog, "Use")!!.performClick()
         shadowOf(Looper.getMainLooper()).idle()
         assertTrue(input.text.toString().contains("Draft:"))

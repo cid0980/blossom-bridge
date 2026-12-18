@@ -1,7 +1,6 @@
 package com.cid0980.workspacechat
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.app.Dialog
 import android.os.Bundle
 import android.content.*
@@ -687,43 +686,80 @@ class MainActivity : Activity() {
         return compose
     }
 
+    /** Rounded, theme-aware panels, consistent with the approved saved-prompts preview. */
+    private fun promptPanel(title: String): Pair<Dialog, LinearLayout> {
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val card = col().apply { background = bg(c.surface, 24, true); setPadding(dp(18), dp(18), dp(18), dp(16)) }
+        card.addView(label(title, 20f, c.ink, true))
+        return dialog to card
+    }
+
+    private fun showPromptPanel(dialog: Dialog, card: LinearLayout) {
+        dialog.setContentView(card)
+        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        dialog.show()
+        dialog.window?.setLayout(minOf(resources.displayMetrics.widthPixels - dp(32), dp(480)), -2)
+    }
+
+    private fun promptButton(words: String, primary: Boolean = false, action: () -> Unit): TextView =
+        label(words, 14f, if (primary) Color.WHITE else c.accent, true).apply {
+            gravity = Gravity.CENTER; minHeight = dp(48); setPadding(dp(14), 0, dp(14), 0)
+            background = bg(if (primary) c.send else c.accentSoft, 14)
+            setOnClickListener { action() }
+        }
+
     /** Prompts are local and shared across chats. Choosing one never sends it. */
     private fun showSavedPrompts() {
         val prompts = SavedPrompts(this).all()
-        val names = prompts.map { it.name }.toTypedArray()
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("Saved prompts")
-            .setPositiveButton("New prompt") { _, _ -> editSavedPrompt(null) }
-            .setNegativeButton("Close", null)
-        if (prompts.isEmpty()) dialog.setMessage("No saved prompts yet. Add one to use it in any chat.")
-        else dialog.setItems(names) { _, index -> showSavedPromptActions(index) }
-        dialog.show()
+        val (dialog, card) = promptPanel("Saved prompts")
+        card.addView(label("Available in all chats. Choosing one adds it to your message; it is not sent automatically.", 13f, c.muted).apply {
+            setPadding(0, dp(6), 0, dp(12))
+        })
+        val content = col()
+        if (prompts.isEmpty()) content.addView(label("No saved prompts yet. Add one to use it in any chat.", 15f, c.muted).apply {
+            background = bg(c.chip, 16); setPadding(dp(14), dp(16), dp(14), dp(16))
+        })
+        prompts.forEachIndexed { index, prompt ->
+            val item = col().apply { background = bg(c.chip, 16); setPadding(dp(12), dp(12), dp(12), dp(12)) }
+            item.addView(label(prompt.name, 16f, c.ink, true))
+            item.addView(label(prompt.text, 14f, c.muted).apply { maxLines = 3; ellipsize = TextUtils.TruncateAt.END; setPadding(0, dp(5), 0, dp(9)) })
+            val buttons = row()
+            buttons.addView(promptButton("Use", true) { dialog.dismiss(); insertSavedPrompt(prompt.text) })
+            buttons.addView(promptButton("Edit") { dialog.dismiss(); editSavedPrompt(index) }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
+            buttons.addView(promptButton("Delete") { dialog.dismiss(); confirmDeletePrompt(index, prompt) }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
+            item.addView(buttons)
+            content.addView(item, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        }
+        val scroll = ScrollView(this).apply { isFillViewport = false; addView(content) }
+        val maxHeight = (resources.displayMetrics.heightPixels * .48f).toInt()
+        card.addView(scroll, LinearLayout.LayoutParams(-1, minOf(maxHeight, dp(if (prompts.isEmpty()) 80 else 160 * prompts.size))))
+        val footer = row().apply { gravity = Gravity.END; setPadding(0, dp(10), 0, 0) }
+        footer.addView(promptButton("Close") { dialog.dismiss() })
+        footer.addView(promptButton("+ New prompt", true) { dialog.dismiss(); editSavedPrompt(null) }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+        card.addView(footer)
+        showPromptPanel(dialog, card)
     }
 
-    private fun showSavedPromptActions(index: Int) {
-        val prompt = SavedPrompts(this).all().getOrNull(index) ?: return
-        AlertDialog.Builder(this).setTitle(prompt.name).setMessage(prompt.text)
-            .setPositiveButton("Use") { _, _ -> insertSavedPrompt(prompt.text) }
-            .setNeutralButton("Edit") { _, _ -> editSavedPrompt(index) }
-            .setNegativeButton("Delete") { _, _ ->
-                AlertDialog.Builder(this).setTitle("Delete saved prompt?")
-                    .setMessage("Delete “${prompt.name}”? This cannot be undone.")
-                    .setPositiveButton("Delete") { _, _ ->
-                        val store = SavedPrompts(this)
-                        val current = store.all().toMutableList()
-                        if (current.getOrNull(index) == prompt) {
-                            current.removeAt(index)
-                            if (!store.save(current)) Toast.makeText(this, "Could not delete prompt", Toast.LENGTH_LONG).show()
-                        }
-                        showSavedPrompts()
-                    }
-                    .setNegativeButton("Cancel") { _, _ -> showSavedPromptActions(index) }.show()
-            }.show()
+    private fun confirmDeletePrompt(index: Int, prompt: SavedPrompts.Prompt) {
+        val (dialog, card) = promptPanel("Delete saved prompt?")
+        card.addView(label("Delete “${prompt.name}”? This cannot be undone.", 15f, c.muted).apply { setPadding(0, dp(10), 0, dp(16)) })
+        val buttons = row().apply { gravity = Gravity.END }
+        buttons.addView(promptButton("Cancel") { dialog.dismiss(); showSavedPrompts() })
+        buttons.addView(promptButton("Delete", true) {
+            val store = SavedPrompts(this); val current = store.all().toMutableList()
+            if (current.getOrNull(index) == prompt) {
+                current.removeAt(index)
+                if (!store.save(current)) Toast.makeText(this, "Could not delete prompt", Toast.LENGTH_LONG).show()
+            }
+            dialog.dismiss(); showSavedPrompts()
+        }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+        card.addView(buttons); showPromptPanel(dialog, card)
     }
 
     private fun insertSavedPrompt(text: String) {
-        val start = input.selectionStart.coerceAtLeast(0)
-        val end = input.selectionEnd.coerceAtLeast(start)
+        val start = minOf(input.selectionStart, input.selectionEnd).coerceAtLeast(0)
+        val end = maxOf(input.selectionStart, input.selectionEnd).coerceAtLeast(start)
         if (input.length() - (end - start) + text.length > 2000) {
             Toast.makeText(this, "Not enough room in the message. Shorten it first.", Toast.LENGTH_LONG).show()
             return
@@ -736,34 +772,42 @@ class MainActivity : Activity() {
         val store = SavedPrompts(this)
         val old = index?.let { store.all().getOrNull(it) }
         if (index != null && old == null) return
-        val fields = col().apply { setPadding(dp(24), 0, dp(24), 0) }
-        val name = EditText(this).apply {
-            hint = "Prompt name"; setSingleLine(); filters = arrayOf(InputFilter.LengthFilter(80))
-            setText(old?.name ?: "")
+        val (dialog, card) = promptPanel(if (old == null) "New prompt" else "Edit prompt")
+        card.addView(label("Name", 14f, c.ink, true).apply { setPadding(0, dp(12), 0, dp(5)) })
+        fun field(hintText: String) = EditText(this).apply {
+            hint = hintText; textSize = 16f; setTextColor(c.ink); setHintTextColor(c.muted)
+            background = bg(c.chip, 14, true); setPadding(dp(12), dp(10), dp(12), dp(10)); minHeight = dp(48)
         }
-        val body = EditText(this).apply {
-            hint = "Prompt text"; minLines = 3; maxLines = 8
+        val name = field("Give your prompt a name").apply {
+            setSingleLine(); filters = arrayOf(InputFilter.LengthFilter(80)); setText(old?.name ?: "")
+        }
+        card.addView(name)
+        card.addView(label("Prompt", 14f, c.ink, true).apply { setPadding(0, dp(12), 0, dp(5)) })
+        val body = field("Write your reusable instruction…").apply {
+            minLines = 3; maxLines = 6; gravity = Gravity.TOP or Gravity.START
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             filters = arrayOf(InputFilter.LengthFilter(2000)); setText(old?.text ?: "")
         }
-        fields.addView(name); fields.addView(body)
-        val dialog = AlertDialog.Builder(this).setTitle(if (old == null) "New prompt" else "Edit prompt")
-            .setView(fields).setPositiveButton("Save", null)
-            .setNegativeButton("Cancel") { _, _ -> showSavedPrompts() }.create()
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val title = name.text.toString().trim(); val text = body.text.toString().trim()
-                if (title.isBlank()) { name.error = "Enter a name"; return@setOnClickListener }
-                if (text.isBlank()) { body.error = "Enter a prompt"; return@setOnClickListener }
-                val current = store.all().toMutableList()
-                if (index == null) current.add(SavedPrompts.Prompt(title, text))
-                else if (current.getOrNull(index) == old) current[index] = SavedPrompts.Prompt(title, text)
-                else { dialog.dismiss(); showSavedPrompts(); return@setOnClickListener }
-                if (store.save(current)) { dialog.dismiss(); showSavedPrompts() }
-                else Toast.makeText(this, "Could not save prompt", Toast.LENGTH_LONG).show()
+        card.addView(body)
+        val buttons = row().apply { gravity = Gravity.END; setPadding(0, dp(14), 0, 0) }
+        buttons.addView(promptButton("Cancel") { dialog.dismiss(); showSavedPrompts() })
+        buttons.addView(promptButton("Save prompt", true) {
+            val title = name.text.toString().trim(); val text = body.text.toString().trim()
+            when {
+                title.isBlank() -> name.error = "Enter a name"
+                text.isBlank() -> body.error = "Enter a prompt"
+                else -> {
+                    val current = store.all().toMutableList()
+                    if (index == null) current.add(SavedPrompts.Prompt(title, text))
+                    else if (current.getOrNull(index) == old) current[index] = SavedPrompts.Prompt(title, text)
+                    else { dialog.dismiss(); showSavedPrompts(); return@promptButton }
+                    if (store.save(current)) { dialog.dismiss(); showSavedPrompts() }
+                    else Toast.makeText(this, "Could not save prompt", Toast.LENGTH_LONG).show()
+                }
             }
-        }
-        dialog.show()
+        }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+        card.addView(buttons); showPromptPanel(dialog, card)
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
     }
 
     /** The keyboard is open, so the banner and the step list give their room to the chat. Tests call it too. */
