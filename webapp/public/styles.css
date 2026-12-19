@@ -58,6 +58,15 @@ code, pre { font-family: var(--mono); font-size: 14px; }
 #chat-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: calc(10px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) 10px 16px; border-bottom: 1px solid var(--border); background: var(--surface); }
 #chat-head h2 { margin: 0; font-size: 18px; }
 #chat-head p { margin: 0; }
+/* Supplied artwork: per-chat header banner behind the title, like the app. */
+#chat-head { background-size: cover; background-position: center 28%; position: relative; }
+#chat-head::before { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, rgba(24, 14, 28, 0.62), rgba(24, 14, 28, 0.38)); pointer-events: none; }
+#chat-head > * { position: relative; z-index: 1; }
+#chat-head h2, #chat-head p { color: #fff; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.45); }
+#chat-head .head-actions button { background: rgba(255, 255, 255, 0.92); }
+#room-avatar { width: 42px; height: 42px; border-radius: 50%; object-fit: cover; border: 2px solid rgba(255, 255, 255, 0.75); flex: none; }
+#task-art { width: 44px; height: 44px; object-fit: cover; border-radius: 10px; flex: none; }
+#task-bar { display: flex; gap: 10px; align-items: center; }
 #task-bar { border-bottom: 1px solid var(--border); background: var(--surface-2); padding: 6px 16px; }
 #task-toggle { border: 0; background: none; display: flex; gap: 10px; align-items: center; width: 100%; text-align: left; padding: 4px 0; min-height: 36px; }
 #task-list { margin: 4px 0 8px; padding-left: 22px; }
@@ -94,6 +103,12 @@ html.bubbles .msg.agent { background: var(--agent); border-color: var(--border);
 .inline-ask { display: inline-flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 14px; text-align: left; }
 .inline-ask-q { color: var(--text); }
 #update-note { display: flex; gap: 10px; align-items: center; justify-content: space-between; background: var(--agent); border: 1px solid var(--border); border-radius: 12px; padding: 10px 14px; margin: 10px 14px 0; font-size: 14px; }
+.room-av { width: 40px; height: 40px; border-radius: 50%; object-fit: cover; flex: none; }
+.set-art { display: block; width: 100%; max-width: 340px; border-radius: 12px; margin: 0 0 12px; }
+.note-art { width: 44px; height: 44px; border-radius: 8px; object-fit: cover; flex: none; }
+.welcome-empty { text-align: center; padding: 26px 10px 10px; }
+.welcome-empty img { width: min(260px, 72%); border-radius: 16px; display: block; margin: 0 auto 10px; }
+.welcome-empty p { color: var(--muted); font-size: 14px; margin: 0; }
 
 dialog { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); padding: 0; width: min(520px, calc(100vw - 24px)); }
 dialog::backdrop { background: rgb(0 0 0 / .4); }

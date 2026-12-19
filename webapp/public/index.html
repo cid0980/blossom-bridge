@@ -54,6 +54,7 @@
     </nav>
     <section id="chat" aria-live="off">
       <header id="chat-head">
+        <img id="room-avatar" alt="" hidden>
         <div class="head-text">
           <h2 id="room-title">Chat 1</h2>
           <p id="room-sub" class="muted small"></p>
@@ -64,11 +65,13 @@
         </div>
       </header>
       <div id="update-note" hidden>
+        <img src="art/update.jpg" alt="" class="note-art">
         <span>New version is ready.</span>
         <button type="button" id="update-reload" class="primary">Reload</button>
       </div>
       <div id="sr-live" class="visually-hidden" aria-live="polite"></div>
       <div id="task-bar" hidden>
+        <img id="task-art" alt="" hidden>
         <button id="task-toggle" type="button" aria-expanded="false">
           <span id="task-count" class="pill"></span><span id="task-text"></span>
         </button>
@@ -182,6 +185,7 @@
       </div>
 
       <div id="set-page-connection" class="set-page" hidden>
+        <img src="art/help.jpg" alt="" class="set-art">
         <label for="set-url">Address</label>
         <div class="row"><input id="set-url" readonly><button type="button" id="btn-copy-url">Copy</button></div>
         <p class="muted small">Agents send <code>Authorization: Bearer &lt;token&gt;</code> and start with <code>GET health</code> and <code>GET guide</code>. Tokens are per chat — copy one below, or use “Agent connection” in the chat header.</p>

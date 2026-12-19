@@ -794,7 +794,11 @@ function renderRoomList() {
         d.title = agentLive(a) ? "Agent seen recently" : "Agent not seen recently";
         meta.append(d);
       }
-      b.append(label, meta);
+      const av = document.createElement("img");
+      av.className = "room-av";
+      av.src = room === 0 ? "art/avatar-together.jpg" : `art/avatar-chat${room}.jpg`;
+      av.alt = "";
+      b.append(av, label, meta);
       b.addEventListener("click", () => selectRoom(room));
       li.append(b);
       return li;
@@ -843,11 +847,19 @@ function renderHeader() {
   const room = state.room;
   const sub = $("room-sub");
   const bar = $("task-bar");
+  $("chat-head").style.backgroundImage = `url("art/${room === 0 ? "header-together" : `header-chat${room}`}.jpg")`;
+  const headAv = $("room-avatar");
+  headAv.src = `art/${room === 0 ? "avatar-together" : `avatar-chat${room}`}.jpg`;
+  headAv.hidden = false;
   if (room === 0) {
     const agents = state.overview?.agents || [];
     sub.textContent = agents.length ? "Every agent, with what each is doing" : "Shared with all your agents";
     bar.hidden = !agents.length;
+    $("task-art").hidden = !agents.length;
     if (agents.length) {
+      $("task-art").src = agents.some((x) => x.state === "working" || x.state === "waiting")
+        ? "art/working.jpg"
+        : "art/waiting.jpg";
       const now = state.overview?.now ?? Date.now();
       const busy = agents.filter((a) => a.state !== "idle");
       $("task-count").textContent = `${agents.length} agents`;
@@ -872,12 +884,30 @@ function renderHeader() {
   if (!a) {
     sub.textContent = "";
     bar.hidden = true;
+    $("task-art").hidden = true;
     return;
   }
   const seen = a.seen_ms ? "last seen " + timeAgo(state.overview.now - a.seen_ms) : "agent not connected yet";
   sub.textContent = a.token_created_ms ? seen : "No agent token yet";
   const showBar = a.state !== "idle" || a.tasks.length;
   bar.hidden = !showBar;
+  const art = $("task-art");
+  if (!showBar) art.hidden = true;
+  else {
+    const allDone = a.tasks.length > 0 && a.tasks.every((t) => t.state === "done");
+    art.src = !agentLive(a)
+      ? "art/offline.jpg"
+      : allDone
+        ? "art/completed.jpg"
+        : a.state === "working"
+          ? "art/working.jpg"
+          : a.state === "waiting" || a.state === "paused"
+            ? "art/waiting.jpg"
+            : a.state === "blocked"
+              ? "art/offline.jpg"
+              : "art/done.jpg";
+    art.hidden = false;
+  }
   if (showBar) {
     const done = a.tasks.filter((t) => t.state === "done").length;
     const forMs = a.updated_ms ? (state.overview?.now ?? Date.now()) - a.updated_ms : 0;
@@ -972,6 +1002,17 @@ function renderMessages(forceBottom = false) {
       !appearance.senderLabels;
     nodes.push(renderMessage(m, i === list.length - 1 && i > lastUserIdx, grouped));
     prev = m;
+  }
+  if (!list.length) {
+    const w = document.createElement("div");
+    w.className = "welcome-empty";
+    const img = document.createElement("img");
+    img.src = "art/welcome.jpg";
+    img.alt = "";
+    const p = document.createElement("p");
+    p.textContent = "No messages yet. Say hello — your agent answers here.";
+    w.append(img, p);
+    nodes.push(w);
   }
   $("message-list").replaceChildren(...nodes);
   if (stick) {
