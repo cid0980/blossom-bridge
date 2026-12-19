@@ -1,6 +1,7 @@
 import { addActivity, clearActivity, listActivity } from "./activity";
 import { GUIDE } from "./agent";
 import { requireSession } from "./auth";
+import { endLock, guardState } from "./ratelimit";
 import { checkReplyTo, editedSince, getMessage, history, insertMessage, searchMessages, toJson } from "./messages";
 import { Env, HttpError, cleanText, json, optBool, optInt, randomToken, readJson, sha256 } from "./util";
 
@@ -44,6 +45,12 @@ export async function handleHuman(req: Request, env: Env, path: string, url: URL
 
   // Parity with the Android settings: the owner can read the agent guide.
   if (path === "/api/guide" && req.method === "GET") return json({ guide: GUIDE });
+
+  if (path === "/api/guard" && req.method === "GET") return json(await guardState(env));
+  if (path === "/api/guard/unlock" && req.method === "POST") {
+    await endLock(env);
+    return json({ ok: true, ...(await guardState(env)) });
+  }
 
   // Parity with the Android settings: clear one chat's messages on the server.
   const clearMatch = /^\/api\/rooms\/(\d)\/clear$/.exec(path);

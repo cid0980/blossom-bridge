@@ -284,9 +284,11 @@ function showSetPage(page) {
   $("set-back").hidden = !page;
   $("set-title").textContent = page ? SET_TITLES[page] : "Settings";
   for (const p of SET_PAGES) $("set-page-" + p).hidden = p !== page;
+  if (page === "connection") refreshGuard();
   if (page === "guide") loadGuide();
   if (page === "activity") loadActivity();
   if (page === "appearance") syncAppearanceForm();
+  if (page === "notifications") syncNotificationsForm();
   if (page === "security") {
     loadPasskeys().catch(() => {
       $("pk-msg").textContent = "Could not load passkeys.";
@@ -384,6 +386,169 @@ $("started-conn").addEventListener("click", () => copyConnection(state.room));
 $("started-prompt").addEventListener("click", () => copyConnection(state.room, "prompt"));
 $("started-arena").addEventListener("click", async () => {
   if (await copyConnection(state.room, "prompt")) window.open("https://arena.ai/", "_blank", "noopener");
+});
+
+// ---------- Notifications (browser) ----------
+const NT_CHATS = [0, 1, 2, 3];
+function notifyPrefs() {
+  try {
+    const raw = JSON.parse(localStorage.getItem("bb.notify") || "{}");
+    return {
+      preview: raw.preview !== false,
+      live: raw.live !== false,
+      chats: { 0: raw.chats?.[0] !== false, 1: raw.chats?.[1] !== false, 2: raw.chats?.[2] !== false, 3: raw.chats?.[3] !== false },
+      quietUntil: { 0: raw.quietUntil?.[0] || 0, 1: raw.quietUntil?.[1] || 0, 2: raw.quietUntil?.[2] || 0, 3: raw.quietUntil?.[3] || 0 },
+    };
+  } catch {
+    return {
+      preview: true,
+      live: true,
+      chats: { 0: true, 1: true, 2: true, 3: true },
+      quietUntil: { 0: 0, 1: 0, 2: 0, 3: 0 },
+    };
+  }
+}
+function saveNotifyPrefs(p) {
+  localStorage.setItem("bb.notify", JSON.stringify(p));
+}
+function roomNameOf(room) {
+  return room === 0 ? "Together" : `Chat ${room}`;
+}
+function anyAlertsOn() {
+  const p = notifyPrefs();
+  return p.chats[0] || p.chats[1] || p.chats[2] || p.chats[3];
+}
+function maybeNotify(room, fresh) {
+  if (!fresh.length || typeof Notification === "undefined") return;
+  const prefs = notifyPrefs();
+  if (!prefs.chats[room]) return;
+  if ((prefs.quietUntil[room] || 0) > Date.now()) return;
+  if (Notification.permission !== "granted") return;
+  if (room === state.room && !document.hidden) return;
+  const title = roomNameOf(room);
+  const body = prefs.preview
+    ? fresh.map((m) => (m.sender === "user" ? "You: " : "") + m.text).join("\n").slice(0, 400)
+    : `New ${fresh.length === 1 ? "reply" : fresh.length + " replies"} in ${title}`;
+  try {
+    new Notification(`Blossom Bridge · ${title}`, { body, tag: `bb-${room}` });
+  } catch {}
+}
+function notifyReconnect() {
+  if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+  if (!notifyPrefs().live) return;
+  try {
+    new Notification("Blossom Bridge", { body: "The app is back after a dropped connection.", tag: "bb-reconnect" });
+  } catch {}
+}
+function ensurePermission() {
+  if (typeof Notification === "undefined") return;
+  if (Notification.permission === "default") {
+    Notification.requestPermission().then(() => syncNotificationsForm());
+  }
+}
+function syncNotifySubs() {
+  $("nt-preview-sub").textContent = notifyPrefs().preview
+    ? "Notifications show what the reply says"
+    : "Notifications only say a reply arrived";
+  $("nt-live-sub").textContent = notifyPrefs().live
+    ? "A notification when the app comes back after a dropped connection"
+    : "No reconnect notification; the chat still shows it";
+}
+function syncNotificationsForm() {
+  const p = notifyPrefs();
+  $("nt-preview").checked = p.preview;
+  $("nt-live").checked = p.live;
+  const box = $("nt-chats");
+  const rows = [];
+  for (const room of NT_CHATS) {
+    const name = roomNameOf(room);
+    const row = document.createElement("div");
+    row.className = "set-conn-row";
+    const label = document.createElement("span");
+    label.textContent = `${name} alerts`;
+    const toggle = document.createElement("input");
+    toggle.type = "checkbox";
+    toggle.id = `nt-chat-${room}`;
+    toggle.checked = p.chats[room];
+    toggle.addEventListener("change", () => {
+      const q = notifyPrefs();
+      q.chats[room] = toggle.checked;
+      saveNotifyPrefs(q);
+      ensurePermission();
+    });
+    row.append(label, toggle);
+    const qrow = document.createElement("div");
+    qrow.className = "set-conn-row";
+    const quiet = document.createElement("span");
+    quiet.className = "muted small";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "link";
+    const paint = () => {
+      const until = notifyPrefs().quietUntil[room] || 0;
+      const on = until > Date.now();
+      quiet.textContent = on
+        ? `${name} quiet until ${new Date(until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+        : `${name} quiet for one hour`;
+      btn.textContent = on ? "End quiet" : "Start";
+    };
+    btn.addEventListener("click", () => {
+      const q = notifyPrefs();
+      const on = (q.quietUntil[room] || 0) > Date.now();
+      q.quietUntil[room] = on ? 0 : Date.now() + 3600_000;
+      saveNotifyPrefs(q);
+      paint();
+    });
+    paint();
+    qrow.append(quiet, btn);
+    rows.push(row, qrow);
+  }
+  box.replaceChildren(...rows);
+  syncNotifySubs();
+  $("nt-msg").textContent =
+    typeof Notification !== "undefined" && Notification.permission === "denied"
+      ? "Your browser is blocking notifications for this site."
+      : "";
+}
+$("nt-preview").addEventListener("change", () => {
+  const p = notifyPrefs();
+  p.preview = $("nt-preview").checked;
+  saveNotifyPrefs(p);
+  ensurePermission();
+  syncNotifySubs();
+});
+$("nt-live").addEventListener("change", () => {
+  const p = notifyPrefs();
+  p.live = $("nt-live").checked;
+  saveNotifyPrefs(p);
+  ensurePermission();
+  syncNotifySubs();
+});
+
+// ---------- Wrong tokens (Connection page) ----------
+async function refreshGuard() {
+  try {
+    const g = await api("GET", "/api/guard");
+    const el = $("guard-state");
+    if (g.locked) {
+      el.textContent = `Locked until ${new Date(g.until_ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} · ${g.wrong} wrong`;
+      $("guard-unlock-row").hidden = false;
+    } else {
+      el.textContent = g.wrong > 0 ? `Working · ${g.wrong} wrong in the last minute` : "Working";
+      $("guard-unlock-row").hidden = true;
+    }
+  } catch {
+    $("guard-state").textContent = "Working";
+  }
+}
+$("guard-unlock").addEventListener("click", async () => {
+  try {
+    await api("POST", "/api/guard/unlock");
+    flash("Lock ended — the right token answers again.");
+    refreshGuard();
+  } catch {
+    flash("Could not end the lock.");
+  }
 });
 
 $("act-refresh").addEventListener("click", loadActivity);
@@ -1522,9 +1687,11 @@ async function refreshOverview() {
   renderHeader();
 }
 
+let wasOffline = false;
 async function poll() {
   state.pollTimer = null;
-  if (document.hidden || $("app").hidden) return;
+  if ($("app").hidden) return;
+  if (document.hidden && !anyAlertsOn()) return;
   const room = state.room;
   let changed = false;
   try {
@@ -1534,23 +1701,48 @@ async function poll() {
     state.editedSince = r.now - 1000;
     if (r.messages.length || r.edited.length) {
       changed = true;
+      const freshAgent = r.messages.filter((m) => m.sender === "agent");
       const viewed = nearBottom();
       addMessages(room, [...r.messages, ...r.edited]);
+      if (freshAgent.length) maybeNotify(room, freshAgent);
       if (room === state.room) {
         renderMessages();
         if (viewed) markSeen();
       }
     }
     const prev = JSON.stringify(state.overview?.agents);
+    const hadOverview = !!state.overview;
+    const prevRooms = new Map((state.overview?.rooms ?? []).map((x) => [x.room, x.last_id]));
     await refreshOverview();
     if (JSON.stringify(state.overview.agents) !== prev) changed = true;
+    if (hadOverview) {
+      for (const r2 of state.overview.rooms ?? []) {
+        const prevLast = prevRooms.get(r2.room) ?? 0;
+        if (r2.room === room || r2.last_id <= prevLast) continue;
+        const prefs = notifyPrefs();
+        if (!prefs.chats[r2.room]) continue;
+        if ((prefs.quietUntil[r2.room] || 0) > Date.now()) continue;
+        const seen = Number(localStorage.getItem(lastSeenKey(r2.room)) || 0);
+        if (r2.last_id <= seen) continue;
+        try {
+          const page = await api("GET", `/api/rooms/${r2.room}/messages?after=${prevLast}&limit=5`);
+          maybeNotify(r2.room, page.messages);
+        } catch {}
+      }
+    }
     $("banner").hidden = true;
+    if (wasOffline) {
+      wasOffline = false;
+      notifyReconnect();
+    }
   } catch (e) {
     if (e.status === 401) return;
+    wasOffline = true;
     $("banner").textContent = "Offline. Retrying.";
     $("banner").hidden = false;
   }
   state.pollDelay = changed ? POLL_MIN : Math.min(state.pollDelay * 1.5, POLL_MAX);
+  if (document.hidden) state.pollDelay = Math.max(state.pollDelay, 15000);
   schedule();
 }
 

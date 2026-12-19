@@ -184,6 +184,9 @@
         <div class="set-conn-row"><span>Chat 2</span><span class="conn-actions"><button type="button" data-copyconn="2">Copy connection</button><button type="button" data-copyprompt="2">Copy prompt</button></span></div>
         <div class="set-conn-row"><span>Chat 3</span><span class="conn-actions"><button type="button" data-copyconn="3">Copy connection</button><button type="button" data-copyprompt="3">Copy prompt</button></span></div>
         <div class="set-conn-row"><span>Together</span><span class="muted small">Reached through each chat's own token</span></div>
+        <div class="set-conn-row"><span>Wrong tokens</span><span id="guard-state" class="muted small">Checking…</span></div>
+        <div class="set-conn-row" id="guard-unlock-row" hidden><span class="muted small">The right token stays refused until the lock ends</span><button type="button" id="guard-unlock">End the lock</button></div>
+        <p class="muted small">Copying makes a fresh token and the old one stops working at once — if your agent is told 401, copy the connection again and pass it on. Five wrong tokens in a minute lock this address for ten minutes; after that the right token answers again, or end the lock here.</p>
         <p id="conn-msg" class="muted small" role="status"></p>
       </div>
 
@@ -228,6 +231,17 @@
           <button type="button" id="act-refresh">Refresh</button>
           <button type="button" id="act-clear" class="danger">Clear activity</button>
         </div>
+      </div>
+
+      <div id="set-page-notifications" class="set-page" hidden>
+        <label class="check"><input type="checkbox" id="nt-preview"> Message previews</label>
+        <p class="muted small" id="nt-preview-sub">Notifications show what the reply says</p>
+        <label class="check"><input type="checkbox" id="nt-live"> Reconnect alerts</label>
+        <p class="muted small" id="nt-live-sub">A notification when the app comes back after a dropped connection</p>
+        <h3 class="set-h">Chat alerts</h3>
+        <div id="nt-chats"></div>
+        <p class="muted small">Quiet does not erase unread messages or silence security notices. Notification permission follows your browser settings.</p>
+        <p id="nt-msg" class="muted small" role="status"></p>
       </div>
 
       <div id="set-page-appearance" class="set-page" hidden>
