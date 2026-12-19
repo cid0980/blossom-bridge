@@ -984,8 +984,12 @@ function renderMessages(forceBottom = false) {
 }
 
 function senderLabel(m) {
-  if (m.sender === "user") return "You";
-  return state.room === 0 ? "Agent " + m.agent : "Agent";
+  const number = m.sender === "user" ? 0 : m.agent ?? state.room;
+  const name = m.sender === "user" ? "You" : `Agent ${number}`;
+  if (!appearance.senderLabels) return name;
+  // Textual markers stay readable without color, like the app's [You] / [A1].
+  const marker = m.sender === "user" ? "[You]" : number >= 1 && number <= 3 ? `[A${number}]` : "[Agent]";
+  return `${marker} ${name}`;
 }
 
 function renderMessage(m, showChoices, grouped = false) {
@@ -999,6 +1003,11 @@ function renderMessage(m, showChoices, grouped = false) {
   meta.className = "meta";
   const who = document.createElement("strong");
   who.textContent = senderLabel(m);
+  if (!appearance.senderLabels && state.room !== 0) el.classList.add("no-name");
+  if (appearance.senderLabels) {
+    const number = m.sender === "user" ? 0 : m.agent ?? state.room;
+    who.classList.add(m.sender === "user" ? "s-you" : number === 2 ? "s-a2" : number === 3 ? "s-a3" : "s-a1");
+  }
   const time = document.createElement("time");
   time.dateTime = new Date(m.created_ms).toISOString();
   time.textContent = new Date(m.created_ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -1868,6 +1877,7 @@ function updateNewPill() {
   const n = state.newReplies;
   box.hidden = n <= 0;
   $("new-count").textContent = n > 0 ? `${n} new` : "";
+  $("sr-live").textContent = n > 0 ? `${n} new replies waiting` : "";
 }
 $("jump-latest").addEventListener("click", () => {
   state.newReplies = 0;
