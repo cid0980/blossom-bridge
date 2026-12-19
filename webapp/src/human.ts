@@ -1,4 +1,5 @@
 import { addActivity, clearActivity, listActivity } from "./activity";
+import { GUIDE } from "./agent";
 import { requireSession } from "./auth";
 import { checkReplyTo, editedSince, getMessage, history, insertMessage, searchMessages, toJson } from "./messages";
 import { Env, HttpError, cleanText, json, optBool, optInt, randomToken, readJson, sha256 } from "./util";
@@ -19,11 +20,34 @@ async function readPrompt(req: Request) {
   };
 }
 
+/**
+ * Deletes every message of one room (0 = Together). messages.id is AUTOINCREMENT,
+ * so ids are never reused and an agent's `after` cursor stays valid. There are no
+ * foreign keys; the Together read rows that point at the messages go first.
+ */
+async function clearRoom(env: Env, room: number) {
+  const name = room === 0 ? "Together" : `Chat ${room}`;
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM together_unread WHERE message_id IN (SELECT id FROM messages WHERE room = ?1)").bind(room),
+    env.DB.prepare("DELETE FROM together_reads WHERE message_id IN (SELECT id FROM messages WHERE room = ?1)").bind(room),
+    env.DB.prepare("DELETE FROM messages WHERE room = ?1").bind(room),
+  ]);
+  await addActivity(env, "Other", "Chat cleared", `Every message of ${name} was deleted from the server.`);
+  return json({ ok: true });
+}
+
 export async function handleHuman(req: Request, env: Env, path: string, url: URL): Promise<Response> {
   await requireSession(req, env);
 
   if (path === "/api/activity" && req.method === "GET") return listActivity(env, url);
   if (path === "/api/activity" && req.method === "DELETE") return clearActivity(env);
+
+  // Parity with the Android settings: the owner can read the agent guide.
+  if (path === "/api/guide" && req.method === "GET") return json({ guide: GUIDE });
+
+  // Parity with the Android settings: clear one chat's messages on the server.
+  const clearMatch = /^\/api\/rooms\/(\d)\/clear$/.exec(path);
+  if (clearMatch && req.method === "POST") return clearRoom(env, Number(clearMatch[1]));
 
   if (path === "/api/overview" && req.method === "GET") {
     // One index seek per room (a GROUP BY would scan every message).

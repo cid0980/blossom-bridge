@@ -7,6 +7,8 @@ export interface Env {
   SETUP_CODE?: string;
   /** Set to "1" only during passkey recovery (see DEPLOY.md). */
   ALLOW_RECOVERY?: string;
+  /** TEST COPY ONLY: simple password sign-in when set. Never set on the deployed worker. */
+  LOGIN_PASSWORD?: string;
 }
 
 export class HttpError extends Error {

@@ -185,6 +185,19 @@ async function showApp() {
   startPolling();
 }
 
+// TEST COPY ONLY: password box on the login card (active when LOGIN_PASSWORD is set).
+$("btn-password").addEventListener("click", async () => {
+  $("login-error").textContent = "";
+  try {
+    const r = await api("POST", "/api/auth/password", { password: $("login-pw").value });
+    csrf = r.csrf;
+    await showApp();
+  } catch (e) {
+    $("login-error").textContent =
+      e?.body?.error === "wrong_password" ? "That password is not right." : authErrorText(e);
+  }
+});
+
 $("btn-signin").addEventListener("click", async () => {
   $("login-error").textContent = "";
   try {
@@ -248,11 +261,65 @@ async function loadPasskeys() {
 
 $("btn-settings").addEventListener("click", async () => {
   $("pk-msg").textContent = "";
+  $("set-url").value = location.origin;
+  $("set-guide").textContent = "Loading the guide…";
+  $("guide-msg").textContent = "";
+  $("clear-msg").textContent = "";
   $("dlg-settings").showModal();
   try {
     await loadPasskeys();
   } catch {
     $("pk-msg").textContent = "Could not load passkeys.";
+  }
+  try {
+    const r = await api("GET", "/api/guide");
+    $("set-guide").textContent = r.guide;
+  } catch {
+    $("set-guide").textContent = "Could not load the guide.";
+  }
+});
+
+// ---------- Settings: connection, guide, prompts and history (Android parity) ----------
+$("btn-copy-url").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText($("set-url").value);
+    $("guide-msg").textContent = "Address copied.";
+  } catch {
+    $("guide-msg").textContent = "Could not copy. Select the text and copy it.";
+  }
+});
+
+$("btn-copy-guide").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText($("set-guide").textContent);
+    $("guide-msg").textContent = "Guide copied.";
+  } catch {
+    $("guide-msg").textContent = "Could not copy. Select the text and copy it.";
+  }
+});
+
+$("btn-open-prompts").addEventListener("click", () => {
+  $("dlg-settings").close();
+  if ($("prompts-panel").hidden) $("btn-prompts").click();
+});
+
+$("clear-chats").addEventListener("click", async (ev) => {
+  const btn = ev.target.closest("button[data-clear]");
+  if (!btn) return;
+  const room = Number(btn.dataset.clear);
+  const name = room === 0 ? "Together" : `Chat ${room}`;
+  if (!confirm(`Clear ${name}? Every message in it is deleted from the server. This cannot be undone.`)) return;
+  $("clear-msg").textContent = "";
+  try {
+    await api("POST", `/api/rooms/${room}/clear`);
+    state.msgs.delete(room);
+    state.lastId.delete(room);
+    state.hasMore.delete(room);
+    $("clear-msg").textContent = `${name} cleared.`;
+    if (state.room === room) await selectRoom(room);
+    await refreshOverview();
+  } catch {
+    $("clear-msg").textContent = "Could not clear it.";
   }
 });
 

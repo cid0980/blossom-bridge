@@ -62,7 +62,12 @@ export async function requireSession(req: Request, env: Env): Promise<Session> {
 }
 
 export function assertSameOrigin(req: Request, env: Env) {
-  if (req.headers.get("origin") !== env.ORIGIN) throw new HttpError(403, "bad_origin");
+  // The quick tunnel's backend leg is plain http, so it forwards Origin with an
+  // http scheme even from an https page. Accept the same host in either scheme;
+  // every other origin is still rejected (CSRF stays intact).
+  const seen = req.headers.get("origin");
+  const httpOrigin = env.ORIGIN.replace(/^https:/, "http:");
+  if (seen !== env.ORIGIN && seen !== httpOrigin) throw new HttpError(403, "bad_origin");
 }
 
 async function newSession(env: Env): Promise<{ cookie: string; csrf: string }> {
@@ -272,6 +277,21 @@ export async function handleAuth(req: Request, env: Env, path: string): Promise<
     await env.DB.prepare("DELETE FROM sessions WHERE id_hash = ?1").bind(s.idHash).run();
     await addActivity(env, "Security", "Signed out this device", "One browser session was ended.");
     return json({ ok: true }, 200, { "set-cookie": cookie(env, sessionCookieName(env), "", 0) });
+  }
+
+  // TEST COPY ONLY: password sign-in, active only when LOGIN_PASSWORD is set (.dev.vars).
+  if (path === "/api/auth/password") {
+    await assertNotLocked(env, bucket);
+    if (!env.LOGIN_PASSWORD) throw new HttpError(404, "not_found");
+    const body = await readJson(req, 4096);
+    const pw = typeof body.password === "string" ? body.password : "";
+    if (!(await safeEqual(pw, env.LOGIN_PASSWORD))) {
+      await recordFailure(env, bucket);
+      throw new HttpError(403, "wrong_password");
+    }
+    const s = await newSession(env);
+    await addActivity(env, "Security", "Signed in with password", "Password sign-in used on the local test copy.");
+    return json({ ok: true, csrf: s.csrf }, 200, { "set-cookie": s.cookie });
   }
 
   throw new HttpError(404, "not_found");

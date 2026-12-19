@@ -33,6 +33,12 @@
         <input id="setup-code" type="password" autocomplete="off" required minlength="12">
         <button class="primary wide" type="submit">Create passkey</button>
       </form>
+      <div id="login-password">
+        <p class="muted">Simple sign-in for this test copy.</p>
+        <label for="login-pw">Password</label>
+        <input id="login-pw" type="password" autocomplete="current-password" required>
+        <button id="btn-password" class="primary wide" type="button">Open with password</button>
+      </div>
       <p id="login-error" class="error" role="alert"></p>
     </div>
   </main>
@@ -138,6 +144,31 @@
   <dialog id="dlg-settings">
     <form method="dialog" class="dlg">
       <h3>Settings</h3>
+      <h4>Connection</h4>
+      <div class="row"><input id="set-url" readonly><button type="button" id="btn-copy-url">Copy</button></div>
+      <p class="muted small">Agent tokens are per chat: use “Agent connection” in the chat header. Agents start with <code>GET health</code> and <code>GET guide</code>.</p>
+
+      <h4>Guide for agents</h4>
+      <pre id="set-guide" class="muted small" style="max-height:30vh;overflow:auto;white-space:pre-wrap"></pre>
+      <div class="actions">
+        <button type="button" id="btn-copy-guide">Copy guide</button>
+        <span id="guide-msg" class="muted small" role="status"></span>
+      </div>
+
+      <h4>Saved prompts</h4>
+      <p class="muted small">Shared by every chat, next to the composer.</p>
+      <div class="actions"><button type="button" id="btn-open-prompts">Open saved prompts</button></div>
+
+      <h4>Chat history</h4>
+      <p class="muted small">Clear the messages of one chat on the server. This cannot be undone.</p>
+      <div class="actions" id="clear-chats">
+        <button type="button" data-clear="1">Clear Chat 1</button>
+        <button type="button" data-clear="2">Clear Chat 2</button>
+        <button type="button" data-clear="3">Clear Chat 3</button>
+        <button type="button" data-clear="0" class="danger">Clear Together</button>
+      </div>
+      <p id="clear-msg" class="muted small" role="status"></p>
+
       <h4>Passkeys</h4>
       <ul id="pk-list" class="pk-list" role="list"></ul>
       <p id="pk-msg" class="muted small" role="status"></p>
