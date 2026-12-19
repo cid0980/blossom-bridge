@@ -86,6 +86,9 @@ html.bubbles .msg.agent { background: var(--agent); border-color: var(--border);
 #new-replies #new-count { color: var(--muted); font-weight: 600; }
 #on-the-way { font-size: 13px; color: var(--muted); padding-bottom: 6px; margin: 0; }
 .set-h { font-size: 13px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin: 18px 0 4px; }
+.act-tools { display: flex; gap: 8px; margin-bottom: 10px; }
+.act-tools input { flex: 1; min-width: 0; }
+#task-list li { font-size: 13px; }
 
 dialog { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); padding: 0; width: min(520px, calc(100vw - 24px)); }
 dialog::backdrop { background: rgb(0 0 0 / .4); }

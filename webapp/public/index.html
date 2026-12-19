@@ -225,6 +225,17 @@
       </div>
 
       <div id="set-page-activity" class="set-page" hidden>
+        <div class="act-tools">
+          <input type="search" id="act-q" placeholder="Search activity" aria-label="Search activity" maxlength="80">
+          <select id="act-kind" aria-label="Filter by type">
+            <option>All types</option>
+            <option>Deletes</option>
+            <option>Files</option>
+            <option>Folders</option>
+            <option>Other</option>
+            <option>Security</option>
+          </select>
+        </div>
         <ul id="act-list" class="set-act"></ul>
         <p id="act-msg" class="muted small" role="status"></p>
         <div class="actions">
@@ -281,7 +292,9 @@
 
       <div id="set-page-about" class="set-page" hidden>
         <p class="muted small">Blossom Bridge web — the hosted version of the Android app.</p>
-        <p class="muted small">Reachable here: chats, Together, per-chat agent tokens, saved prompts, search, urgent marks, activity log, history clear, passkeys.</p>
+        <p class="muted small">Reachable here: chats, Together, per-chat agent tokens, prompts, search, notifications, appearance, drafts, activity log, history clear, passkeys.</p>
+        <p class="muted small"><strong>Developer</strong> — cid0980 · <strong>Source</strong> — <a href="https://github.com/cid0980/blossom-bridge" target="_blank" rel="noopener">cid0980/blossom-bridge</a>, branch feat/web-pwa-cloudflare.</p>
+        <p class="muted small"><strong>What this page can reach</strong> — your clipboard when you tap Copy, notifications only if you allow them, and your session to stay signed in. No camera, no microphone, no location, no files — attachments wait for Cloudflare R2.</p>
         <p class="muted small">Not yet: pictures and file attachments (need Cloudflare R2), phone files, battery controls — the phone-only or billed parts. The feature-by-feature list is in the project's ANDROID-PARITY.md.</p>
         <div class="actions"><button type="button" id="about-copy">Copy the parity list link</button></div>
         <p id="about-msg" class="muted small" role="status"></p>

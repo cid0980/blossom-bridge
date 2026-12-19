@@ -315,8 +315,13 @@ async function loadGuide() {
 async function loadActivity() {
   const list = $("act-list");
   list.replaceChildren();
+  const q = ($("act-q")?.value ?? "").trim();
+  const kind = $("act-kind")?.value ?? "All types";
+  const params = new URLSearchParams();
+  if (q) params.set("q", q);
+  if (kind !== "All types") params.set("kind", kind);
   try {
-    const r = await api("GET", "/api/activity");
+    const r = await api("GET", "/api/activity" + (params.toString() ? `?${params}` : ""));
     for (const e of r.entries) {
       const li = document.createElement("li");
       li.append(
@@ -332,6 +337,13 @@ async function loadActivity() {
     list.append(text("li", "Could not load activity.", "muted"));
   }
 }
+
+let actTimer;
+$("act-q").addEventListener("input", () => {
+  clearTimeout(actTimer);
+  actTimer = setTimeout(loadActivity, 300);
+});
+$("act-kind").addEventListener("change", loadActivity);
 
 // The Arena handoff prompt for one chat, in the Android app's words, with web routes.
 function webPrompt(chat, baseUrl, token) {
@@ -827,9 +839,28 @@ function renderHeader() {
   const sub = $("room-sub");
   const bar = $("task-bar");
   if (room === 0) {
-    const live = (state.overview?.agents || []).filter(agentLive).map((a) => "Agent " + a.chat);
-    sub.textContent = live.length ? "Recently seen: " + live.join(", ") : "Shared with all your agents";
-    bar.hidden = true;
+    const agents = state.overview?.agents || [];
+    sub.textContent = agents.length ? "Every agent, with what each is doing" : "Shared with all your agents";
+    bar.hidden = !agents.length;
+    if (agents.length) {
+      const now = state.overview?.now ?? Date.now();
+      const busy = agents.filter((a) => a.state !== "idle");
+      $("task-count").textContent = `${agents.length} agents`;
+      $("task-text").textContent = busy.length
+        ? busy.map((a) => `Agent ${a.chat}: ${a.message || a.state}`).join(" · ")
+        : "Everyone idle";
+      $("task-list").replaceChildren(
+        ...agents.map((a) => {
+          const li = document.createElement("li");
+          const doing = a.message || a.state;
+          const forMs = a.updated_ms ? now - a.updated_ms : 0;
+          const seen = a.seen_ms ? `seen ${timeAgo(now - a.seen_ms)} ago` : "never seen";
+          const stale = a.seen_ms && now - a.seen_ms > 2 * 60_000 ? " · away" : "";
+          li.textContent = `Agent ${a.chat} — ${doing} (for ${timeAgo(forMs)}) · ${seen}${stale}`;
+          return li;
+        }),
+      );
+    }
     return;
   }
   const a = state.overview?.agents.find((x) => x.chat === room);
@@ -844,7 +875,9 @@ function renderHeader() {
   bar.hidden = !showBar;
   if (showBar) {
     const done = a.tasks.filter((t) => t.state === "done").length;
-    $("task-count").textContent = a.tasks.length ? `${done}/${a.tasks.length}` : a.state;
+    const forMs = a.updated_ms ? (state.overview?.now ?? Date.now()) - a.updated_ms : 0;
+    const elapsed = forMs > 0 ? ` · ${timeAgo(forMs)}` : "";
+    $("task-count").textContent = (a.tasks.length ? `${done}/${a.tasks.length}` : a.state) + elapsed;
     const active = a.tasks.find((t) => t.state === "active");
     $("task-text").textContent = a.message || active?.text || a.state;
     $("task-list").replaceChildren(
@@ -1685,6 +1718,22 @@ async function refreshOverview() {
   state.overview = await api("GET", "/api/overview");
   renderRoomList();
   renderHeader();
+  updateAppBadge();
+}
+
+// Home-screen badge where the browser supports it: how many chats hold unseen messages.
+function updateAppBadge() {
+  if (!("setAppBadge" in navigator)) return;
+  const ov = state.overview;
+  if (!ov) return;
+  let total = 0;
+  for (const r of ov.rooms) {
+    const seen = Number(localStorage.getItem(lastSeenKey(r.room)) || 0);
+    if (r.last_id > seen) total++;
+  }
+  try {
+    navigator.setAppBadge(total);
+  } catch {}
 }
 
 let wasOffline = false;
