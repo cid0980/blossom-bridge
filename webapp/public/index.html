@@ -157,6 +157,7 @@
           <button type="button" id="set-copy-conn" class="wide">Copy connection details</button>
         </div>
         <div class="set-grid">
+          <button type="button" class="set-tile" data-page="started"><strong>Getting started</strong><span>Hand the connection to your agent</span></button>
           <button type="button" class="set-tile" data-page="connection"><strong>Connection</strong><span>Address and a copy button per chat</span></button>
           <button type="button" class="set-tile" data-page="guide"><strong>Guide</strong><span>What agents see at GET /guide</span></button>
           <button type="button" class="set-tile" data-page="prompts"><strong>Saved prompts</strong><span>Shared by every chat</span></button>
@@ -173,11 +174,20 @@
         <label for="set-url">Address</label>
         <div class="row"><input id="set-url" readonly><button type="button" id="btn-copy-url">Copy</button></div>
         <p class="muted small">Agents send <code>Authorization: Bearer &lt;token&gt;</code> and start with <code>GET health</code> and <code>GET guide</code>. Tokens are per chat — copy one below, or use “Agent connection” in the chat header.</p>
-        <div class="set-conn-row"><span>Chat 1</span><button type="button" data-copyconn="1">Copy connection</button></div>
-        <div class="set-conn-row"><span>Chat 2</span><button type="button" data-copyconn="2">Copy connection</button></div>
-        <div class="set-conn-row"><span>Chat 3</span><button type="button" data-copyconn="3">Copy connection</button></div>
-        <div class="set-conn-row"><span>Together</span><button type="button" data-copyconn="0">Copy connection</button></div>
+        <div class="set-conn-row"><span>Chat 1</span><span class="conn-actions"><button type="button" data-copyconn="1">Copy connection</button><button type="button" data-copyprompt="1">Copy prompt</button></span></div>
+        <div class="set-conn-row"><span>Chat 2</span><span class="conn-actions"><button type="button" data-copyconn="2">Copy connection</button><button type="button" data-copyprompt="2">Copy prompt</button></span></div>
+        <div class="set-conn-row"><span>Chat 3</span><span class="conn-actions"><button type="button" data-copyconn="3">Copy connection</button><button type="button" data-copyprompt="3">Copy prompt</button></span></div>
+        <div class="set-conn-row"><span>Together</span><span class="muted small">Reached through each chat's own token</span></div>
         <p id="conn-msg" class="muted small" role="status"></p>
+      </div>
+
+      <div id="set-page-started" class="set-page" hidden>
+        <div class="set-conn-row"><span>1 · Sign in</span><span class="muted small">Done — you are in</span></div>
+        <div class="set-conn-row"><span>2 · Copy a connection</span><button type="button" id="started-conn">Copy for this chat</button></div>
+        <div class="set-conn-row"><span>3 · Copy the prompt</span><button type="button" id="started-prompt">Copy prompt</button></div>
+        <div class="set-conn-row"><span>4 · Open Arena</span><button type="button" id="started-arena">Copy prompt, then open</button></div>
+        <p class="muted small">Paste the prompt into a new Arena chat. It carries the address, a fresh token for this chat, and the rules your agent needs.</p>
+        <p id="started-msg" class="muted small" role="status"></p>
       </div>
 
       <div id="set-page-guide" class="set-page" hidden>
