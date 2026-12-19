@@ -20,6 +20,7 @@ const state = {
   hasMore: new Map(),
   overview: null,
   replyTo: null,
+  unfolded: new Set(),
   pollDelay: POLL_MIN,
   pollTimer: null,
   editedSince: Date.now(),
@@ -612,14 +613,42 @@ function scrollToBottom() {
   el.scrollTop = el.scrollHeight;
 }
 
+function dayKey(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+}
+
+function daySeparator(ms) {
+  const now = Date.now();
+  let label;
+  if (dayKey(ms) === dayKey(now)) label = "Today";
+  else if (dayKey(ms) === dayKey(now - 86400000)) label = "Yesterday";
+  else
+    label = new Date(ms).toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" });
+  const el = document.createElement("div");
+  el.className = "day-sep";
+  el.setAttribute("role", "separator");
+  el.append(text("span", label));
+  return el;
+}
+
 function renderMessages(forceBottom = false) {
   const stick = forceBottom || nearBottom();
   const list = sortedMessages(state.room);
   $("btn-older").hidden = !state.hasMore.get(state.room);
   const lastUserIdx = list.map((m) => m.sender).lastIndexOf("user");
-  $("message-list").replaceChildren(
-    ...list.map((m, i) => renderMessage(m, i === list.length - 1 && i > lastUserIdx)),
-  );
+  const nodes = [];
+  let prev = null;
+  for (let i = 0; i < list.length; i++) {
+    const m = list[i];
+    const newDay = !prev || dayKey(prev.created_ms) !== dayKey(m.created_ms);
+    if (newDay) nodes.push(daySeparator(m.created_ms));
+    const grouped =
+      !!prev && !newDay && prev.sender === m.sender && (prev.agent ?? null) === (m.agent ?? null);
+    nodes.push(renderMessage(m, i === list.length - 1 && i > lastUserIdx, grouped));
+    prev = m;
+  }
+  $("message-list").replaceChildren(...nodes);
   if (stick) scrollToBottom();
   if (!$("search-panel").hidden) updateSearchCurrent(false);
 }
@@ -629,9 +658,10 @@ function senderLabel(m) {
   return state.room === 0 ? "Agent " + m.agent : "Agent";
 }
 
-function renderMessage(m, showChoices) {
+function renderMessage(m, showChoices, grouped = false) {
   const el = document.createElement("article");
   el.className = "msg " + m.sender;
+  if (grouped) el.classList.add("grouped");
   el.id = "m" + m.id;
   if (m.urgent) el.classList.add("urgent");
   if (searchState.query && searchState.ids.includes(m.id)) el.classList.add("search-hit");
@@ -652,6 +682,7 @@ function renderMessage(m, showChoices) {
     $("input").focus();
   });
   meta.append(reply);
+  meta.append(button("Copy", "link", () => copy(m.text)));
   if (m.sender === "user") meta.append(button("Edit", "link", () => openEdit(m)));
   el.append(meta);
 
@@ -659,14 +690,99 @@ function renderMessage(m, showChoices) {
     const q = button(`${m.reply_to.sender === "user" ? "You" : "Agent" + (m.reply_to.agent ? " " + m.reply_to.agent : "")}: ${m.reply_to.text}`, "quote", () => jumpTo(m.reply_to.id));
     el.append(q);
   }
-  el.append(formatText(m.text));
+  const bodyWrap = document.createElement("div");
+  bodyWrap.className = "msg-body";
+  bodyWrap.append(formatText(m.text));
+  const newlines = m.text.split("\n").length - 1;
+  const foldable = m.sender === "agent" && (m.text.length > 700 || newlines > 14);
+  if (foldable) {
+    const open = state.unfolded.has(m.id);
+    if (!open) bodyWrap.classList.add("folded");
+    const toggle = button(open ? "Show less" : "Show more", "link fold-toggle", () => {
+      const folded = bodyWrap.classList.toggle("folded");
+      toggle.textContent = folded ? "Show more" : "Show less";
+      if (folded) state.unfolded.delete(m.id);
+      else state.unfolded.add(m.id);
+    });
+    el.append(bodyWrap, toggle);
+  } else {
+    el.append(bodyWrap);
+  }
   if (showChoices && m.choices?.length) {
     const box = document.createElement("div");
     box.className = "choices";
     for (const c of m.choices) box.append(button(c, "", () => send(c, m.id, state.urgent)));
     el.append(box);
   }
+  wireSwipe(el, m);
   return el;
+}
+
+// Swipe a message row to the right to quote it (Android parity).
+function wireSwipe(el, m) {
+  let sx = 0,
+    sy = 0,
+    dx = 0,
+    engaged = false,
+    axis = null,
+    pid = null,
+    suppressUntil = 0;
+  el.addEventListener(
+    "click",
+    (e) => {
+      if (Date.now() < suppressUntil) {
+        e.stopPropagation();
+        e.preventDefault();
+      }
+    },
+    true,
+  );
+  el.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    sx = e.clientX;
+    sy = e.clientY;
+    dx = 0;
+    engaged = false;
+    axis = null;
+    pid = e.pointerId;
+  });
+  el.addEventListener("pointermove", (e) => {
+    if (pid === null || e.pointerId !== pid) return;
+    const mx = e.clientX - sx;
+    const my = e.clientY - sy;
+    if (!engaged) {
+      if (axis === null) {
+        if (Math.abs(mx) < 10 && Math.abs(my) < 10) return;
+        axis = Math.abs(mx) > Math.abs(my) + 4 ? "x" : "y";
+      }
+      if (axis === "y" || mx <= 8) return;
+      engaged = true;
+      el.classList.add("swiping");
+      el.style.transition = "none";
+    }
+    dx = Math.max(0, Math.min(110, mx));
+    el.style.transform = `translateX(${dx}px)`;
+  });
+  const end = (e) => {
+    if (pid === null || (e && e.pointerId !== pid)) return;
+    pid = null;
+    if (!engaged) return;
+    el.style.transition = "";
+    el.style.transform = "";
+    el.classList.remove("swiping");
+    if (dx > 64) {
+      suppressUntil = Date.now() + 400;
+      state.replyTo = m;
+      renderReplying();
+      $("input").focus();
+      flash("Quoting this message.");
+    }
+    engaged = false;
+    axis = null;
+    dx = 0;
+  };
+  el.addEventListener("pointerup", end);
+  el.addEventListener("pointercancel", end);
 }
 
 function text(tag, s, cls) {

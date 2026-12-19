@@ -163,3 +163,13 @@ html.theme-light {
   --user: #f7d6e0; --agent: #ffffff; --danger: #b3261e; --focus: #6b2d5c;
   color-scheme: light;
 }
+
+/* Chat: day separators, sender grouping, fold, swipe to quote */
+.day-sep { display: flex; align-items: center; gap: 10px; margin: 14px 0 10px; color: var(--muted); font-size: 12.5px; }
+.day-sep::before, .day-sep::after { content: ""; flex: 1; border-top: 1px solid var(--border); }
+.msg.grouped .meta strong { display: none; }
+.msg { touch-action: pan-y; transition: transform 0.18s ease; }
+.msg.swiping { transition: none; box-shadow: 0 6px 16px rgba(0, 0, 0, 0.18); position: relative; z-index: 1; }
+.msg-body { position: relative; }
+.msg-body.folded { max-height: 9.5em; overflow: hidden; -webkit-mask-image: linear-gradient(#000 55%, transparent); mask-image: linear-gradient(#000 55%, transparent); }
+.fold-toggle { margin-top: 2px; }
