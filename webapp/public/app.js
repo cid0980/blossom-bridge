@@ -21,6 +21,9 @@ const state = {
   overview: null,
   replyTo: null,
   unfolded: new Set(),
+  fresh: new Set(),
+  typing: new Map(),
+  typingTimers: new Map(),
   pollDelay: POLL_MIN,
   pollTimer: null,
   editedSince: Date.now(),
@@ -280,6 +283,7 @@ function showSetPage(page) {
   for (const p of SET_PAGES) $("set-page-" + p).hidden = p !== page;
   if (page === "guide") loadGuide();
   if (page === "activity") loadActivity();
+  if (page === "appearance") syncAppearanceForm();
   if (page === "security") {
     loadPasskeys().catch(() => {
       $("pk-msg").textContent = "Could not load passkeys.";
@@ -358,29 +362,88 @@ $("act-clear").addEventListener("click", async () => {
   }
 });
 
-const THEME_KEY = "bb.theme";
-function applyTheme() {
-  const t = localStorage.getItem(THEME_KEY) || "system";
-  document.documentElement.classList.toggle("theme-dark", t === "dark");
-  document.documentElement.classList.toggle("theme-light", t === "light");
-  $("tile-appearance").textContent = t === "system" ? "Follows system" : t === "dark" ? "Dark" : "Light";
+const APPEARANCE_KEY = "bb.appearance";
+const appearance = Object.assign(
+  {
+    theme: "system",
+    size: "normal",
+    bubbles: false,
+    typeOut: true,
+    senderLabels: false,
+    roomy: false,
+    strong: false,
+    contrast: false,
+  },
+  JSON.parse(localStorage.getItem(APPEARANCE_KEY) || "{}"),
+);
+if (!localStorage.getItem(APPEARANCE_KEY) && localStorage.getItem("bb.theme")) {
+  appearance.theme = localStorage.getItem("bb.theme");
 }
-function updateThemeButtons() {
-  const t = localStorage.getItem(THEME_KEY) || "system";
-  for (const b of document.querySelectorAll("#theme-choices button")) {
-    b.classList.toggle("primary", b.dataset.theme === t);
+function saveAppearance() {
+  localStorage.setItem(APPEARANCE_KEY, JSON.stringify(appearance));
+}
+function applyAppearance() {
+  const root = document.documentElement;
+  root.classList.toggle("theme-dark", appearance.theme === "dark");
+  root.classList.toggle("theme-light", appearance.theme === "light");
+  root.classList.toggle("bubbles", appearance.bubbles);
+  root.classList.toggle("ap-roomy", appearance.roomy);
+  root.classList.toggle("ap-strong", appearance.strong);
+  root.classList.toggle("ap-contrast", appearance.contrast);
+  root.classList.toggle("size-small", appearance.size === "small");
+  root.classList.toggle("size-large", appearance.size === "large");
+  const tile = $("tile-appearance");
+  if (tile)
+    tile.textContent =
+      (appearance.theme === "system" ? "System" : appearance.theme === "dark" ? "Dark" : "Light") +
+      " · " +
+      appearance.size;
+}
+const AP_CHECKS = {
+  "ap-bubbles": "bubbles",
+  "ap-typeout": "typeOut",
+  "ap-labels": "senderLabels",
+  "ap-roomy": "roomy",
+  "ap-strong": "strong",
+  "ap-contrast": "contrast",
+};
+function syncAppearanceForm() {
+  for (const [id, key] of Object.entries(AP_CHECKS)) {
+    const el = $(id);
+    if (el) el.checked = !!appearance[key];
   }
+  for (const b of document.querySelectorAll("#theme-choices button"))
+    b.classList.toggle("primary", b.dataset.theme === appearance.theme);
+  for (const b of document.querySelectorAll("#size-choices button"))
+    b.classList.toggle("primary", b.dataset.size === appearance.size);
+  applyAppearance();
+}
+for (const [id, key] of Object.entries(AP_CHECKS)) {
+  $(id).addEventListener("change", () => {
+    appearance[key] = $(id).checked;
+    saveAppearance();
+    applyAppearance();
+    if (key === "senderLabels") renderMessages(false);
+  });
 }
 $("theme-choices").addEventListener("click", (ev) => {
   const b = ev.target.closest("button[data-theme]");
   if (!b) return;
-  localStorage.setItem(THEME_KEY, b.dataset.theme);
-  applyTheme();
-  updateThemeButtons();
+  appearance.theme = b.dataset.theme;
+  saveAppearance();
+  syncAppearanceForm();
   $("theme-msg").textContent =
-    b.dataset.theme === "system" ? "Following the system." : `Theme: ${b.textContent}.`;
+    appearance.theme === "system" ? "Following the system." : `Theme: ${b.textContent}.`;
 });
-applyTheme();
+$("size-choices").addEventListener("click", (ev) => {
+  const b = ev.target.closest("button[data-size]");
+  if (!b) return;
+  appearance.size = b.dataset.size;
+  saveAppearance();
+  syncAppearanceForm();
+  $("theme-msg").textContent = `Text size: ${b.textContent}.`;
+});
+syncAppearanceForm();
 
 $("about-copy").addEventListener("click", async () => {
   try {
@@ -403,7 +466,7 @@ $("btn-settings").addEventListener("click", () => {
   $("act-msg").textContent = "";
   $("theme-msg").textContent = "";
   $("about-msg").textContent = "";
-  updateThemeButtons();
+  syncAppearanceForm();
   $("dlg-settings").showModal();
 });
 
@@ -527,6 +590,10 @@ async function selectRoom(room) {
   renderUrgent();
   state.room = room;
   localStorage.setItem("bb.room", String(room));
+  state.fresh.clear();
+  state.typing.clear();
+  for (const t of state.typingTimers.values()) clearInterval(t);
+  state.typingTimers.clear();
   state.replyTo = null;
   renderReplying();
   $("room-title").textContent = roomName(room);
@@ -588,11 +655,15 @@ $("task-toggle").addEventListener("click", () => {
 
 // ---------- Messages ----------
 function addMessages(room, list, advanceCursor = true) {
+  const existed = state.msgs.has(room);
   const map = state.msgs.get(room) ?? new Map();
   state.msgs.set(room, map);
+  const hadMessages = map.size > 0;
   let max = state.lastId.get(room) ?? 0;
   for (const m of list) {
+    const isNew = !map.has(m.id);
     map.set(m.id, m);
+    if (isNew && existed && hadMessages && advanceCursor && room === state.room) state.fresh.add(m.id);
     if (advanceCursor && m.id > max) max = m.id;
   }
   // Search is a side view: its results must not make polling skip unrelated messages.
@@ -644,7 +715,11 @@ function renderMessages(forceBottom = false) {
     const newDay = !prev || dayKey(prev.created_ms) !== dayKey(m.created_ms);
     if (newDay) nodes.push(daySeparator(m.created_ms));
     const grouped =
-      !!prev && !newDay && prev.sender === m.sender && (prev.agent ?? null) === (m.agent ?? null);
+      !!prev &&
+      !newDay &&
+      prev.sender === m.sender &&
+      (prev.agent ?? null) === (m.agent ?? null) &&
+      !appearance.senderLabels;
     nodes.push(renderMessage(m, i === list.length - 1 && i > lastUserIdx, grouped));
     prev = m;
   }
@@ -693,8 +768,15 @@ function renderMessage(m, showChoices, grouped = false) {
   const bodyWrap = document.createElement("div");
   bodyWrap.className = "msg-body";
   bodyWrap.append(formatText(m.text));
+  const canType =
+    appearance.typeOut &&
+    m.sender === "agent" &&
+    !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (state.fresh.has(m.id) && !canType) state.fresh.delete(m.id);
+  const typing = canType && state.fresh.has(m.id);
+  if (typing) startTyping(el, bodyWrap, m);
   const newlines = m.text.split("\n").length - 1;
-  const foldable = m.sender === "agent" && (m.text.length > 700 || newlines > 14);
+  const foldable = !typing && m.sender === "agent" && (m.text.length > 700 || newlines > 14);
   if (foldable) {
     const open = state.unfolded.has(m.id);
     if (!open) bodyWrap.classList.add("folded");
@@ -783,6 +865,44 @@ function wireSwipe(el, m) {
   };
   el.addEventListener("pointerup", end);
   el.addEventListener("pointercancel", end);
+}
+
+// A new agent reply writes itself out word after word over about five seconds;
+// one tap finishes it at once. Honors prefers-reduced-motion.
+function startTyping(el, bodyWrap, m) {
+  const units = m.text.match(/\S+\s*/g) || [];
+  if (!units.length) {
+    state.fresh.delete(m.id);
+    return;
+  }
+  const old = state.typingTimers.get(m.id);
+  if (old) clearInterval(old);
+  let start = state.typing.get(m.id);
+  if (!start) {
+    start = Date.now();
+    state.typing.set(m.id, start);
+  }
+  const finish = () => {
+    const t = state.typingTimers.get(m.id);
+    if (t) clearInterval(t);
+    state.typingTimers.delete(m.id);
+    state.typing.delete(m.id);
+    state.fresh.delete(m.id);
+    bodyWrap.replaceChildren(formatText(m.text));
+  };
+  const tick = () => {
+    const p = Math.min(1, (Date.now() - start) / 5000);
+    const k = Math.max(1, Math.round(units.length * p));
+    bodyWrap.replaceChildren(formatText(units.slice(0, k).join("")));
+    if (p >= 1) finish();
+  };
+  tick();
+  state.typingTimers.set(m.id, setInterval(tick, 120));
+  const done = () => {
+    finish();
+    el.removeEventListener("click", done, true);
+  };
+  el.addEventListener("click", done, true);
 }
 
 function text(tag, s, cls) {

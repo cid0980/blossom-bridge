@@ -216,11 +216,26 @@
 
       <div id="set-page-appearance" class="set-page" hidden>
         <p class="muted small">Choose how this app looks on this device.</p>
+        <h4>Theme</h4>
         <div class="actions" id="theme-choices">
           <button type="button" data-theme="system">Follow system</button>
           <button type="button" data-theme="light">Light</button>
           <button type="button" data-theme="dark">Dark</button>
         </div>
+        <h4>Text size</h4>
+        <div class="actions" id="size-choices">
+          <button type="button" data-size="small">Small</button>
+          <button type="button" data-size="normal">Normal</button>
+          <button type="button" data-size="large">Large</button>
+        </div>
+        <h4>Messages</h4>
+        <label class="check"><input type="checkbox" id="ap-bubbles"> Replies in bubbles</label>
+        <label class="check"><input type="checkbox" id="ap-typeout"> Replies write themselves out</label>
+        <label class="check"><input type="checkbox" id="ap-labels"> Show sender names</label>
+        <label class="check"><input type="checkbox" id="ap-roomy"> Roomier message text</label>
+        <label class="check"><input type="checkbox" id="ap-strong"> Stronger message text</label>
+        <label class="check"><input type="checkbox" id="ap-contrast"> Higher message contrast</label>
+        <p class="muted small">Your own messages are always in bubbles; agent replies are plain unless bubbles are on.</p>
         <p id="theme-msg" class="muted small" role="status"></p>
       </div>
 
