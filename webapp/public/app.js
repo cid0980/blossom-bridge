@@ -247,15 +247,16 @@ async function loadPasskeys() {
       const li = document.createElement("li");
       const label = document.createElement("span");
       label.append(text("strong", p.name), document.createElement("br"), text("span", "Added " + new Date(p.created_ms).toLocaleDateString(), "muted small"));
-      const rm = button("Remove", "danger", async () => {
-        if (!confirm(`Remove the passkey "${p.name}"? That device will not be able to sign in with it.`)) return;
-        try {
-          await api("DELETE", "/api/passkeys/" + encodeURIComponent(p.id));
-          $("pk-msg").textContent = "Passkey removed.";
-          loadPasskeys();
-        } catch (e) {
-          $("pk-msg").textContent = e.body?.error === "last_passkey" ? "This is your only passkey, so it cannot be removed." : "Could not remove it.";
-        }
+      const rm = button("Remove", "danger", () => {
+        askInline(rm, `Remove ${p.name}? That device signs in with it.`, async () => {
+          try {
+            await api("DELETE", "/api/passkeys/" + encodeURIComponent(p.id));
+            $("pk-msg").textContent = "Passkey removed.";
+            loadPasskeys();
+          } catch (e) {
+            $("pk-msg").textContent = e.body?.error === "last_passkey" ? "This is your only passkey, so it cannot be removed." : "Could not remove it.";
+          }
+        });
       });
       rm.disabled = passkeys.length < 2;
       if (rm.disabled) rm.title = "Your only passkey cannot be removed";
@@ -356,49 +357,50 @@ function webPrompt(chat, baseUrl, token) {
   ].join("\n\n");
 }
 
-async function copyConnection(room, kind = "connection") {
+function copyConnection(room, kind = "connection", btn = null, after = null) {
   if (room === 0 || room < 1 || room > 3) {
     flash("Together is reached through each chat's own token.");
-    return false;
+    return;
   }
   const name = `Chat ${room}`;
-  const want =
+  const question =
     kind === "prompt"
-      ? `a fresh token and the Arena prompt for ${name}`
-      : `the address and a fresh token for ${name}`;
-  if (!confirm(`Copy ${want}?\n\nA fresh token replaces this chat's current token — an agent using the old one gets disconnected.`))
-    return false;
-  try {
-    const r = await api("POST", `/api/rooms/${room}/token`);
-    const words = kind === "prompt" ? webPrompt(room, r.base_url, r.token) : `${r.base_url}\n${r.token}`;
-    await navigator.clipboard.writeText(words);
-    const msg =
-      kind === "prompt"
-        ? `${name} prompt copied — address, token and instructions.`
-        : `${name} connection copied — address and new token.`;
-    $("conn-msg").textContent = msg;
-    $("started-msg").textContent = msg;
-    flash(msg);
-    refreshOverview();
-    return true;
-  } catch {
-    flash(`Could not copy the ${name} ${kind}.`);
-    return false;
-  }
+      ? `Copy ${name}'s Arena prompt with a fresh token? The old token stops working.`
+      : `Copy ${name}'s address with a fresh token? The old token stops working.`;
+  const run = async () => {
+    try {
+      const r = await api("POST", `/api/rooms/${room}/token`);
+      const words = kind === "prompt" ? webPrompt(room, r.base_url, r.token) : `${r.base_url}\n${r.token}`;
+      await navigator.clipboard.writeText(words);
+      const msg =
+        kind === "prompt"
+          ? `${name} prompt copied — address, token and instructions.`
+          : `${name} connection copied — address and new token.`;
+      $("conn-msg").textContent = msg;
+      $("started-msg").textContent = msg;
+      flash(msg);
+      refreshOverview();
+      if (after) after();
+    } catch {
+      flash(`Could not copy the ${name} ${kind}.`);
+    }
+  };
+  if (btn) askInline(btn, question, run);
+  else run();
 }
 
-$("set-copy-conn").addEventListener("click", () => copyConnection(state.room));
+$("set-copy-conn").addEventListener("click", (ev) => copyConnection(state.room, "connection", ev.currentTarget));
 $("set-page-connection").addEventListener("click", (ev) => {
   const b = ev.target.closest("button[data-copyconn]");
-  if (b) copyConnection(Number(b.dataset.copyconn));
+  if (b) copyConnection(Number(b.dataset.copyconn), "connection", b);
   const p = ev.target.closest("button[data-copyprompt]");
-  if (p) copyConnection(Number(p.dataset.copyprompt), "prompt");
+  if (p) copyConnection(Number(p.dataset.copyprompt), "prompt", p);
 });
-$("started-conn").addEventListener("click", () => copyConnection(state.room));
-$("started-prompt").addEventListener("click", () => copyConnection(state.room, "prompt"));
-$("started-arena").addEventListener("click", async () => {
-  if (await copyConnection(state.room, "prompt")) window.open("https://arena.ai/", "_blank", "noopener");
-});
+$("started-conn").addEventListener("click", (ev) => copyConnection(state.room, "connection", ev.currentTarget));
+$("started-prompt").addEventListener("click", (ev) => copyConnection(state.room, "prompt", ev.currentTarget));
+$("started-arena").addEventListener("click", (ev) =>
+  copyConnection(state.room, "prompt", ev.currentTarget, () => window.open("https://arena.ai/", "_blank", "noopener")),
+);
 
 // ---------- Notifications (browser) ----------
 const NT_CHATS = [0, 1, 2, 3];
@@ -564,15 +566,16 @@ $("guard-unlock").addEventListener("click", async () => {
 });
 
 $("act-refresh").addEventListener("click", loadActivity);
-$("act-clear").addEventListener("click", async () => {
-  if (!confirm("Clear the whole activity log? This cannot be undone.")) return;
-  try {
-    await api("DELETE", "/api/activity");
-    $("act-msg").textContent = "Activity cleared.";
-    loadActivity();
-  } catch {
-    $("act-msg").textContent = "Could not clear it.";
-  }
+$("act-clear").addEventListener("click", (ev) => {
+  askInline(ev.currentTarget, "Clear the whole activity log? This cannot be undone.", async () => {
+    try {
+      await api("DELETE", "/api/activity");
+      $("act-msg").textContent = "Activity cleared.";
+      loadActivity();
+    } catch {
+      $("act-msg").textContent = "Could not clear it.";
+    }
+  });
 });
 
 const APPEARANCE_KEY = "bb.appearance";
@@ -712,19 +715,20 @@ $("clear-chats").addEventListener("click", async (ev) => {
   if (!btn) return;
   const room = Number(btn.dataset.clear);
   const name = room === 0 ? "Together" : `Chat ${room}`;
-  if (!confirm(`Clear ${name}? Every message in it is deleted from the server. This cannot be undone.`)) return;
-  $("clear-msg").textContent = "";
-  try {
-    await api("POST", `/api/rooms/${room}/clear`);
-    state.msgs.delete(room);
-    state.lastId.delete(room);
-    state.hasMore.delete(room);
-    $("clear-msg").textContent = `${name} cleared.`;
-    if (state.room === room) await selectRoom(room);
-    await refreshOverview();
-  } catch {
-    $("clear-msg").textContent = "Could not clear it.";
-  }
+  askInline(btn, `Clear ${name}? Every message is deleted from the server.`, async () => {
+    $("clear-msg").textContent = "";
+    try {
+      await api("POST", `/api/rooms/${room}/clear`);
+      state.msgs.delete(room);
+      state.lastId.delete(room);
+      state.hasMore.delete(room);
+      $("clear-msg").textContent = `${name} cleared.`;
+      if (state.room === room) await selectRoom(room);
+      await refreshOverview();
+    } catch {
+      $("clear-msg").textContent = "Could not clear it.";
+    }
+  });
 });
 
 $("pk-add").addEventListener("click", async () => {
@@ -738,18 +742,19 @@ $("pk-add").addEventListener("click", async () => {
   }
 });
 
-$("btn-logout-all").addEventListener("click", async () => {
-  if (!confirm("Sign out on every device, including this one?")) return;
-  try {
-    await api("POST", "/api/auth/logout-all");
-  } catch {
-    /* fall through to the sign-in screen */
-  }
-  $("dlg-settings").close();
-  state.msgs.clear();
-  state.lastId.clear();
-  $("message-list").replaceChildren();
-  showLogin(false);
+$("btn-logout-all").addEventListener("click", (ev) => {
+  askInline(ev.currentTarget, "Sign out on every device, including this one?", async () => {
+    try {
+      await api("POST", "/api/auth/logout-all");
+    } catch {
+      /* fall through to the sign-in screen */
+    }
+    $("dlg-settings").close();
+    state.msgs.clear();
+    state.lastId.clear();
+    $("message-list").replaceChildren();
+    showLogin(false);
+  });
 });
 
 // ---------- Rooms ----------
@@ -1539,26 +1544,30 @@ $("btn-connect").addEventListener("click", () => {
   $("dlg-connect").showModal();
 });
 
-$("dc-create").addEventListener("click", async () => {
+$("dc-create").addEventListener("click", (ev) => {
   const a = state.overview?.agents.find((x) => x.chat === state.room);
-  if (a?.token_created_ms && !confirm("Replace the current token? The agent using it will be disconnected.")) return;
-  try {
-    const r = await api("POST", `/api/rooms/${state.room}/token`);
-    $("dc-url").value = r.base_url;
-    $("dc-token").value = r.token;
-    $("dc-new").hidden = false;
-    $("dc-state").textContent = "New token created.";
-    refreshOverview();
-  } catch {
-    $("dc-state").textContent = "Could not create a token.";
-  }
+  const run = async () => {
+    try {
+      const r = await api("POST", `/api/rooms/${state.room}/token`);
+      $("dc-url").value = r.base_url;
+      $("dc-token").value = r.token;
+      $("dc-new").hidden = false;
+      $("dc-state").textContent = "New token created.";
+      refreshOverview();
+    } catch {
+      $("dc-state").textContent = "Could not create a token.";
+    }
+  };
+  if (a?.token_created_ms) askInline(ev.currentTarget, "Replace the current token? The old one stops working.", run);
+  else run();
 });
 
-$("dc-revoke").addEventListener("click", async () => {
-  if (!confirm("Turn off this chat's token? The agent will be disconnected.")) return;
-  await api("DELETE", `/api/rooms/${state.room}/token`);
-  $("dlg-connect").close();
-  refreshOverview();
+$("dc-revoke").addEventListener("click", (ev) => {
+  askInline(ev.currentTarget, "Turn off this token? The agent will be disconnected.", async () => {
+    await api("DELETE", `/api/rooms/${state.room}/token`);
+    $("dlg-connect").close();
+    refreshOverview();
+  });
 });
 
 $("dlg-connect").addEventListener("close", () => {
@@ -1736,6 +1745,40 @@ function updateAppBadge() {
   } catch {}
 }
 
+// Android asks its questions on the line itself; the web copy does the same in place
+// of a native confirm popup. The button becomes the question with Yes/No.
+function askInline(btn, question, onYes) {
+  if (!btn || btn.dataset.asking) return;
+  btn.dataset.asking = "1";
+  const original = btn.textContent;
+  const wrap = document.createElement("span");
+  wrap.className = "inline-ask";
+  const q = document.createElement("span");
+  q.className = "inline-ask-q";
+  q.textContent = question;
+  const yes = document.createElement("button");
+  yes.type = "button";
+  yes.className = "primary";
+  yes.textContent = "Yes";
+  const no = document.createElement("button");
+  no.type = "button";
+  no.className = "link";
+  no.textContent = "No";
+  const done = () => {
+    wrap.replaceWith(btn);
+    delete btn.dataset.asking;
+    btn.textContent = original;
+  };
+  yes.addEventListener("click", async () => {
+    done();
+    await onYes();
+  });
+  no.addEventListener("click", done);
+  wrap.append(q, yes, no);
+  btn.replaceWith(wrap);
+  yes.focus();
+}
+
 let wasOffline = false;
 async function poll() {
   state.pollTimer = null;
@@ -1885,7 +1928,34 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker
+    .register("/sw.js")
+    .then((reg) => {
+      const offer = () => {
+        if (reg.waiting && navigator.serviceWorker.controller) showUpdateNote(reg.waiting);
+      };
+      reg.addEventListener("updatefound", () => {
+        const nw = reg.installing;
+        if (!nw) return;
+        nw.addEventListener("statechange", () => {
+          if (nw.state === "installed") offer();
+        });
+      });
+      offer();
+    })
+    .catch(() => {});
+}
+function showUpdateNote(waiting) {
+  const note = $("update-note");
+  if (!note || !note.hidden) return;
+  note.hidden = false;
+  $("update-reload").onclick = () => {
+    $("update-reload").disabled = true;
+    waiting.postMessage("SKIP_WAITING");
+  };
+  navigator.serviceWorker.addEventListener("controllerchange", () => location.reload(), { once: true });
+}
 
 (async function boot() {
   try {
