@@ -82,6 +82,9 @@ html.bubbles .msg.agent { background: var(--agent); border-color: var(--border);
 #composer { border-top: 1px solid var(--border); background: var(--surface); padding: 10px calc(16px + env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) 16px; }
 #composer textarea { resize: none; max-height: 40vh; min-height: 44px; }
 #replying { display: flex; justify-content: space-between; font-size: 13px; color: var(--muted); padding-bottom: 6px; }
+#new-replies { display: flex; gap: 8px; align-items: center; padding-bottom: 6px; font-size: 13px; }
+#new-replies #new-count { color: var(--muted); font-weight: 600; }
+#on-the-way { font-size: 13px; color: var(--muted); padding-bottom: 6px; margin: 0; }
 
 dialog { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); padding: 0; width: min(520px, calc(100vw - 24px)); }
 dialog::backdrop { background: rgb(0 0 0 / .4); }

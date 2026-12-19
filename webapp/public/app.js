@@ -25,6 +25,7 @@ const state = {
   typing: new Map(),
   typingTimers: new Map(),
   scroll: new Map(),
+  newReplies: 0,
   pollDelay: POLL_MIN,
   pollTimer: null,
   editedSince: Date.now(),
@@ -630,6 +631,8 @@ async function selectRoom(room) {
   state.typing.clear();
   for (const t of state.typingTimers.values()) clearInterval(t);
   state.typingTimers.clear();
+  state.newReplies = 0;
+  updateNewPill();
   state.replyTo = null;
   renderReplying();
   $("room-title").textContent = roomName(room);
@@ -707,6 +710,7 @@ function addMessages(room, list, advanceCursor = true) {
     const isNew = !map.has(m.id);
     map.set(m.id, m);
     if (isNew && existed && hadMessages && advanceCursor && room === state.room) state.fresh.add(m.id);
+    if (isNew && existed && hadMessages && advanceCursor && room === state.room && !nearBottom()) state.newReplies++;
     if (advanceCursor && m.id > max) max = m.id;
   }
   // Search is a side view: its results must not make polling skip unrelated messages.
@@ -767,7 +771,12 @@ function renderMessages(forceBottom = false) {
     prev = m;
   }
   $("message-list").replaceChildren(...nodes);
-  if (stick) scrollToBottom();
+  if (stick) {
+    scrollToBottom();
+    state.newReplies = 0;
+  }
+  updateNewPill();
+  updateOnTheWay();
   if (!$("search-panel").hidden) updateSearchCurrent(false);
 }
 
@@ -820,6 +829,7 @@ function renderMessage(m, showChoices, grouped = false) {
   if (typing) startTyping(el, bodyWrap, m);
   const newlines = m.text.split("\n").length - 1;
   const foldable = !typing && m.sender === "agent" && (m.text.length > 700 || newlines > 14);
+  if (searchState.query && searchState.ids.includes(m.id)) highlightMatches(bodyWrap, searchState.query);
   if (foldable) {
     const open = state.unfolded.has(m.id);
     if (!open) bodyWrap.classList.add("folded");
@@ -978,21 +988,33 @@ function updateSearchCount() {
   $("search-count").textContent = total
     ? `${searchState.index + 1} / ${total}${searchState.hasMore ? "+" : ""}`
     : (searchState.query ? "No matches" : "");
-  $("search-newer").disabled = searchState.index <= 0;
-  $("search-older").disabled = !total || (searchState.index >= total - 1 && !searchState.hasMore);
+  $("search-newer").disabled = !searchState.ids.length;
+  $("search-older").disabled = !searchState.ids.length;
 }
 
 function updateSearchCurrent(shouldJump) {
   document.querySelectorAll(".msg.search-current").forEach((el) => el.classList.remove("search-current"));
   updateSearchCount();
   if (!searchState.ids.length) return;
-  const el = document.getElementById("m" + searchState.ids[searchState.index]);
+  const id = searchState.ids[searchState.index];
+  let el = document.getElementById("m" + id);
   if (!el) {
     if (shouldJump) flash("That match is not loaded yet.");
     return;
   }
-  el.classList.add("search-current");
-  if (shouldJump) jumpTo(searchState.ids[searchState.index]);
+  if (shouldJump) {
+    // A folded long reply must open to show its match.
+    const msg = state.msgs.get(state.room)?.get(id);
+    const foldable =
+      msg && msg.sender === "agent" && (msg.text.length > 700 || msg.text.split("\n").length - 1 > 14);
+    if (foldable && !state.unfolded.has(id)) {
+      state.unfolded.add(id);
+      renderMessages(false);
+      el = document.getElementById("m" + id);
+    }
+  }
+  if (el) el.classList.add("search-current");
+  if (shouldJump) jumpTo(id);
 }
 
 function closeSearch(render = true) {
@@ -1047,10 +1069,9 @@ $("search-input").addEventListener("input", () => {
 $("search-input").addEventListener("search", runSearch);
 
 $("search-newer").addEventListener("click", () => {
-  if (searchState.index > 0) {
-    searchState.index--;
-    updateSearchCurrent(true);
-  }
+  if (!searchState.ids.length) return;
+  searchState.index = searchState.index <= 0 ? searchState.ids.length - 1 : searchState.index - 1;
+  updateSearchCurrent(true);
 });
 
 $("search-older").addEventListener("click", async () => {
@@ -1059,7 +1080,13 @@ $("search-older").addEventListener("click", async () => {
     updateSearchCurrent(true);
     return;
   }
-  if (!searchState.hasMore || !searchState.ids.length) return;
+  if (!searchState.ids.length) return;
+  if (!searchState.hasMore) {
+    // Wrap around like the app: older at the end starts again at the newest match.
+    searchState.index = 0;
+    updateSearchCurrent(true);
+    return;
+  }
   const room = state.room;
   const query = searchState.query;
   const before = searchState.ids[searchState.ids.length - 1];
@@ -1080,6 +1107,35 @@ $("search-older").addEventListener("click", async () => {
     updateSearchCount();
   }
 });
+
+// Wraps every occurrence of the query inside a rendered message with <mark>.
+function highlightMatches(root, query) {
+  const q = query.toLowerCase();
+  if (!q) return;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  for (const node of nodes) {
+    const raw = node.nodeValue;
+    const lower = raw.toLowerCase();
+    if (!lower.includes(q)) continue;
+    const frag = document.createDocumentFragment();
+    let i = 0;
+    while (i < raw.length) {
+      const at = lower.indexOf(q, i);
+      if (at === -1) {
+        frag.append(raw.slice(i));
+        break;
+      }
+      if (at > i) frag.append(raw.slice(i, at));
+      const mark = document.createElement("mark");
+      mark.textContent = raw.slice(at, at + q.length);
+      frag.append(mark);
+      i = at + q.length;
+    }
+    node.replaceWith(frag);
+  }
+}
 
 // Simple, safe formatting: fenced code, headings, lists, **bold**, `code`, links.
 function formatText(src) {
@@ -1478,10 +1534,11 @@ async function poll() {
     state.editedSince = r.now - 1000;
     if (r.messages.length || r.edited.length) {
       changed = true;
+      const viewed = nearBottom();
       addMessages(room, [...r.messages, ...r.edited]);
       if (room === state.room) {
         renderMessages();
-        markSeen();
+        if (viewed) markSeen();
       }
     }
     const prev = JSON.stringify(state.overview?.agents);
@@ -1520,6 +1577,46 @@ function markSeen() {
   const last = state.lastId.get(state.room) ?? 0;
   localStorage.setItem(lastSeenKey(state.room), String(last));
 }
+
+// New replies that arrived while reading higher up: a count, a jump and a catch-up.
+function updateNewPill() {
+  const box = $("new-replies");
+  const n = state.newReplies;
+  box.hidden = n <= 0;
+  $("new-count").textContent = n > 0 ? `${n} new` : "";
+}
+$("jump-latest").addEventListener("click", () => {
+  state.newReplies = 0;
+  renderMessages(true);
+  updateNewPill();
+  markSeen();
+});
+$("mark-caught").addEventListener("click", () => {
+  state.newReplies = 0;
+  updateNewPill();
+  markSeen();
+});
+$("messages").addEventListener("scroll", () => {
+  if (state.newReplies > 0 && nearBottom()) {
+    state.newReplies = 0;
+    updateNewPill();
+    markSeen();
+  }
+});
+
+// After the agent reads your message you get up to three minutes of "reply on the way".
+function updateOnTheWay() {
+  const box = $("on-the-way");
+  if (!box) return;
+  const msgs = [...(state.msgs.get(state.room)?.values() ?? [])];
+  let lastUser = null;
+  for (const m of msgs) if (m.sender === "user" && (!lastUser || m.id > lastUser.id)) lastUser = m;
+  const agentAfter = lastUser && msgs.some((m) => m.sender === "agent" && m.id > lastUser.id);
+  const show = !!(lastUser && lastUser.ack_ms && !agentAfter && Date.now() - lastUser.ack_ms < 180000);
+  box.hidden = !show;
+  if (show) box.textContent = "Reply on the way — the agent has read your message.";
+}
+setInterval(updateOnTheWay, 5000);
 
 // ---------- Misc ----------
 let flashTimer;
