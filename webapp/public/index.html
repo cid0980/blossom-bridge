@@ -143,43 +143,103 @@
 
   <dialog id="dlg-settings">
     <form method="dialog" class="dlg">
-      <h3>Settings</h3>
-      <h4>Connection</h4>
-      <div class="row"><input id="set-url" readonly><button type="button" id="btn-copy-url">Copy</button></div>
-      <p class="muted small">Agent tokens are per chat: use “Agent connection” in the chat header. Agents start with <code>GET health</code> and <code>GET guide</code>.</p>
-
-      <h4>Guide for agents</h4>
-      <pre id="set-guide" class="muted small" style="max-height:30vh;overflow:auto;white-space:pre-wrap"></pre>
-      <div class="actions">
-        <button type="button" id="btn-copy-guide">Copy guide</button>
-        <span id="guide-msg" class="muted small" role="status"></span>
+      <div class="set-head">
+        <button type="button" id="set-back" hidden>← Back</button>
+        <h3 id="set-title">Settings</h3>
       </div>
 
-      <h4>Saved prompts</h4>
-      <p class="muted small">Shared by every chat, next to the composer.</p>
-      <div class="actions"><button type="button" id="btn-open-prompts">Open saved prompts</button></div>
-
-      <h4>Chat history</h4>
-      <p class="muted small">Clear the messages of one chat on the server. This cannot be undone.</p>
-      <div class="actions" id="clear-chats">
-        <button type="button" data-clear="1">Clear Chat 1</button>
-        <button type="button" data-clear="2">Clear Chat 2</button>
-        <button type="button" data-clear="3">Clear Chat 3</button>
-        <button type="button" data-clear="0" class="danger">Clear Together</button>
+      <div id="set-home">
+        <button type="button" class="set-status" id="set-status">
+          <span><strong>Blossom Bridge</strong><br><span class="muted small" id="set-status-sub">Live</span></span>
+          <span aria-hidden="true">→</span>
+        </button>
+        <div class="row" style="margin-bottom:10px">
+          <button type="button" id="set-copy-conn" class="wide">Copy connection details</button>
+        </div>
+        <div class="set-grid">
+          <button type="button" class="set-tile" data-page="connection"><strong>Connection</strong><span>Address and a copy button per chat</span></button>
+          <button type="button" class="set-tile" data-page="guide"><strong>Guide</strong><span>What agents see at GET /guide</span></button>
+          <button type="button" class="set-tile" data-page="prompts"><strong>Saved prompts</strong><span>Shared by every chat</span></button>
+          <button type="button" class="set-tile" data-page="history"><strong>Chat history</strong><span>Clear one chat's messages</span></button>
+          <button type="button" class="set-tile" data-page="activity"><strong>Activity</strong><span>Security and token events</span></button>
+          <button type="button" class="set-tile" data-page="appearance"><strong>Appearance</strong><span id="tile-appearance">Theme</span></button>
+          <button type="button" class="set-tile" data-page="security"><strong>Sign-in &amp; sessions</strong><span>Passkeys, sign out everywhere</span></button>
+          <button type="button" class="set-tile" data-page="about"><strong>About</strong><span>What this web app can reach</span></button>
+        </div>
+        <div class="actions"><button value="close" class="primary">Done</button></div>
       </div>
-      <p id="clear-msg" class="muted small" role="status"></p>
 
-      <h4>Passkeys</h4>
-      <ul id="pk-list" class="pk-list" role="list"></ul>
-      <p id="pk-msg" class="muted small" role="status"></p>
-      <div class="actions">
-        <button type="button" id="pk-add">Add a passkey on this device</button>
+      <div id="set-page-connection" class="set-page" hidden>
+        <label for="set-url">Address</label>
+        <div class="row"><input id="set-url" readonly><button type="button" id="btn-copy-url">Copy</button></div>
+        <p class="muted small">Agents send <code>Authorization: Bearer &lt;token&gt;</code> and start with <code>GET health</code> and <code>GET guide</code>. Tokens are per chat — copy one below, or use “Agent connection” in the chat header.</p>
+        <div class="set-conn-row"><span>Chat 1</span><button type="button" data-copyconn="1">Copy connection</button></div>
+        <div class="set-conn-row"><span>Chat 2</span><button type="button" data-copyconn="2">Copy connection</button></div>
+        <div class="set-conn-row"><span>Chat 3</span><button type="button" data-copyconn="3">Copy connection</button></div>
+        <div class="set-conn-row"><span>Together</span><button type="button" data-copyconn="0">Copy connection</button></div>
+        <p id="conn-msg" class="muted small" role="status"></p>
       </div>
-      <h4>Sessions</h4>
-      <p class="muted small">Sign out on every phone and computer, including this one.</p>
-      <div class="actions">
-        <button type="button" id="btn-logout-all" class="danger">Sign out everywhere</button>
-        <button value="close" class="primary">Done</button>
+
+      <div id="set-page-guide" class="set-page" hidden>
+        <p class="muted small">Exactly what <code>GET /guide</code> returns to agents.</p>
+        <pre id="set-guide" class="set-guide-view">Loading…</pre>
+        <div class="actions">
+          <button type="button" id="btn-copy-guide">Copy guide</button>
+          <span id="guide-msg" class="muted small" role="status"></span>
+        </div>
+      </div>
+
+      <div id="set-page-prompts" class="set-page" hidden>
+        <p class="muted small">Prompts are shared by every chat. Use, edit, delete or write them in the panel next to the composer.</p>
+        <div class="actions"><button type="button" id="btn-open-prompts">Open saved prompts</button></div>
+      </div>
+
+      <div id="set-page-history" class="set-page" hidden>
+        <p class="muted small">Clear the messages of one chat on the server. This cannot be undone.</p>
+        <div class="actions" id="clear-chats">
+          <button type="button" data-clear="1">Clear Chat 1</button>
+          <button type="button" data-clear="2">Clear Chat 2</button>
+          <button type="button" data-clear="3">Clear Chat 3</button>
+          <button type="button" data-clear="0" class="danger">Clear Together</button>
+        </div>
+        <p id="clear-msg" class="muted small" role="status"></p>
+      </div>
+
+      <div id="set-page-activity" class="set-page" hidden>
+        <ul id="act-list" class="set-act"></ul>
+        <p id="act-msg" class="muted small" role="status"></p>
+        <div class="actions">
+          <button type="button" id="act-refresh">Refresh</button>
+          <button type="button" id="act-clear" class="danger">Clear activity</button>
+        </div>
+      </div>
+
+      <div id="set-page-appearance" class="set-page" hidden>
+        <p class="muted small">Choose how this app looks on this device.</p>
+        <div class="actions" id="theme-choices">
+          <button type="button" data-theme="system">Follow system</button>
+          <button type="button" data-theme="light">Light</button>
+          <button type="button" data-theme="dark">Dark</button>
+        </div>
+        <p id="theme-msg" class="muted small" role="status"></p>
+      </div>
+
+      <div id="set-page-security" class="set-page" hidden>
+        <h4>Passkeys</h4>
+        <ul id="pk-list" class="pk-list" role="list"></ul>
+        <p id="pk-msg" class="muted small" role="status"></p>
+        <div class="actions"><button type="button" id="pk-add">Add a passkey on this device</button></div>
+        <h4>Sessions</h4>
+        <p class="muted small">Sign out on every phone and computer, including this one.</p>
+        <div class="actions"><button type="button" id="btn-logout-all" class="danger">Sign out everywhere</button></div>
+      </div>
+
+      <div id="set-page-about" class="set-page" hidden>
+        <p class="muted small">Blossom Bridge web — the hosted version of the Android app.</p>
+        <p class="muted small">Reachable here: chats, Together, per-chat agent tokens, saved prompts, search, urgent marks, activity log, history clear, passkeys.</p>
+        <p class="muted small">Not yet: pictures and file attachments (need Cloudflare R2), phone files, battery controls — the phone-only or billed parts. The feature-by-feature list is in the project's ANDROID-PARITY.md.</p>
+        <div class="actions"><button type="button" id="about-copy">Copy the parity list link</button></div>
+        <p id="about-msg" class="muted small" role="status"></p>
       </div>
     </form>
   </dialog>

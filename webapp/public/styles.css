@@ -132,3 +132,34 @@ dialog::backdrop { background: rgb(0 0 0 / .4); }
   .head-actions button { padding: 6px 8px; font-size: 13px; }
   #urgent-toggle { padding: 8px; }
 }
+
+/* Settings: category grid and pages (Android parity) */
+.set-head { display: flex; align-items: center; gap: 8px; }
+.set-head h3 { margin: 0; flex: 1; }
+#set-back { padding: 6px 12px; min-height: 36px; }
+.set-status { display: flex; justify-content: space-between; align-items: center; width: 100%; text-align: left; gap: 8px; margin-bottom: 10px; }
+.set-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.set-tile { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; text-align: left; padding: 14px; min-height: 92px; }
+.set-tile strong { font-size: 15px; }
+.set-tile span { font-size: 12.5px; color: var(--muted); }
+.set-page h4:first-child { margin-top: 4px; }
+.set-guide-view { max-height: 50vh; overflow: auto; white-space: pre-wrap; background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 12px; font: 14px/1.55 var(--mono); margin: 8px 0; }
+.set-conn-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+.set-act { list-style: none; padding: 0; margin: 8px 0; max-height: 40vh; overflow: auto; }
+.set-act li { padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
+.set-act .small { display: block; }
+@media (max-width: 420px) { .set-grid { grid-template-columns: 1fr; } }
+
+/* Theme choice: follow system (default) or force one on this device */
+html.theme-dark {
+  --bg: #1e1320; --surface: #2a1a2e; --surface-2: #34213a; --border: #4a3050;
+  --text: #f6e9f0; --muted: #bfa5b5; --accent: #e88ab0; --accent-ink: #2a1a2e;
+  --user: #5a2f4f; --agent: #2f2034; --danger: #ff8a80; --focus: #f7d6e0;
+  color-scheme: dark;
+}
+html.theme-light {
+  --bg: #fff7fa; --surface: #ffffff; --surface-2: #fdeef3; --border: #f0d3dd;
+  --text: #2b1b26; --muted: #7d6472; --accent: #c2477a; --accent-ink: #ffffff;
+  --user: #f7d6e0; --agent: #ffffff; --danger: #b3261e; --focus: #6b2d5c;
+  color-scheme: light;
+}

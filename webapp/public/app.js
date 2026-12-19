@@ -259,33 +259,160 @@ async function loadPasskeys() {
   );
 }
 
-$("btn-settings").addEventListener("click", async () => {
-  $("pk-msg").textContent = "";
-  $("set-url").value = location.origin;
-  $("set-guide").textContent = "Loading the guide…";
-  $("guide-msg").textContent = "";
-  $("clear-msg").textContent = "";
-  $("dlg-settings").showModal();
-  try {
-    await loadPasskeys();
-  } catch {
-    $("pk-msg").textContent = "Could not load passkeys.";
+// ---------- Settings: home grid and category pages (Android parity) ----------
+const SET_PAGES = ["connection", "guide", "prompts", "history", "activity", "appearance", "security", "about"];
+const SET_TITLES = {
+  connection: "Connection",
+  guide: "Guide",
+  prompts: "Saved prompts",
+  history: "Chat history",
+  activity: "Activity",
+  appearance: "Appearance",
+  security: "Sign-in & sessions",
+  about: "About",
+};
+
+function showSetPage(page) {
+  $("set-home").hidden = !!page;
+  $("set-back").hidden = !page;
+  $("set-title").textContent = page ? SET_TITLES[page] : "Settings";
+  for (const p of SET_PAGES) $("set-page-" + p).hidden = p !== page;
+  if (page === "guide") loadGuide();
+  if (page === "activity") loadActivity();
+  if (page === "security") {
+    loadPasskeys().catch(() => {
+      $("pk-msg").textContent = "Could not load passkeys.";
+    });
   }
+}
+
+$("set-back").addEventListener("click", () => showSetPage(null));
+for (const tile of document.querySelectorAll(".set-tile")) {
+  tile.addEventListener("click", () => showSetPage(tile.dataset.page));
+}
+$("set-status").addEventListener("click", () => showSetPage("connection"));
+
+async function loadGuide() {
+  $("set-guide").textContent = "Loading…";
   try {
     const r = await api("GET", "/api/guide");
     $("set-guide").textContent = r.guide;
   } catch {
     $("set-guide").textContent = "Could not load the guide.";
   }
+}
+
+async function loadActivity() {
+  const list = $("act-list");
+  list.replaceChildren();
+  try {
+    const r = await api("GET", "/api/activity");
+    for (const e of r.entries) {
+      const li = document.createElement("li");
+      li.append(
+        text("strong", e.title),
+        text("span", `${new Date(e.created_ms).toLocaleString()} · ${e.kind}`, "small muted"),
+        document.createElement("br"),
+        text("span", e.detail || ""),
+      );
+      list.append(li);
+    }
+    if (!r.entries.length) list.append(text("li", "Nothing yet.", "muted"));
+  } catch {
+    list.append(text("li", "Could not load activity.", "muted"));
+  }
+}
+
+async function copyConnection(room) {
+  const name = room === 0 ? "Together" : `Chat ${room}`;
+  const fresh = confirm(
+    `Copy the address and a fresh token for ${name}?\n\nA fresh token replaces this chat's current token — an agent using the old one gets disconnected.`,
+  );
+  if (!fresh) return;
+  try {
+    const r = await api("POST", `/api/rooms/${room}/token`);
+    await navigator.clipboard.writeText(`${r.base_url}\n${r.token}`);
+    $("conn-msg").textContent = `${name} connection copied — address and new token.`;
+    refreshOverview();
+  } catch {
+    $("conn-msg").textContent = `Could not copy the ${name} connection.`;
+  }
+}
+
+$("set-copy-conn").addEventListener("click", () => copyConnection(state.room));
+$("set-page-connection").addEventListener("click", (ev) => {
+  const b = ev.target.closest("button[data-copyconn]");
+  if (b) copyConnection(Number(b.dataset.copyconn));
+});
+
+$("act-refresh").addEventListener("click", loadActivity);
+$("act-clear").addEventListener("click", async () => {
+  if (!confirm("Clear the whole activity log? This cannot be undone.")) return;
+  try {
+    await api("DELETE", "/api/activity");
+    $("act-msg").textContent = "Activity cleared.";
+    loadActivity();
+  } catch {
+    $("act-msg").textContent = "Could not clear it.";
+  }
+});
+
+const THEME_KEY = "bb.theme";
+function applyTheme() {
+  const t = localStorage.getItem(THEME_KEY) || "system";
+  document.documentElement.classList.toggle("theme-dark", t === "dark");
+  document.documentElement.classList.toggle("theme-light", t === "light");
+  $("tile-appearance").textContent = t === "system" ? "Follows system" : t === "dark" ? "Dark" : "Light";
+}
+function updateThemeButtons() {
+  const t = localStorage.getItem(THEME_KEY) || "system";
+  for (const b of document.querySelectorAll("#theme-choices button")) {
+    b.classList.toggle("primary", b.dataset.theme === t);
+  }
+}
+$("theme-choices").addEventListener("click", (ev) => {
+  const b = ev.target.closest("button[data-theme]");
+  if (!b) return;
+  localStorage.setItem(THEME_KEY, b.dataset.theme);
+  applyTheme();
+  updateThemeButtons();
+  $("theme-msg").textContent =
+    b.dataset.theme === "system" ? "Following the system." : `Theme: ${b.textContent}.`;
+});
+applyTheme();
+
+$("about-copy").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(
+      "https://github.com/cid0980/blossom-bridge/blob/feat/web-pwa-cloudflare/webapp/ANDROID-PARITY.md",
+    );
+    $("about-msg").textContent = "Link copied.";
+  } catch {
+    $("about-msg").textContent = "Could not copy.";
+  }
+});
+
+$("btn-settings").addEventListener("click", () => {
+  showSetPage(null);
+  $("set-url").value = location.origin;
+  $("set-status-sub").textContent = location.host + " · live";
+  $("conn-msg").textContent = "";
+  $("guide-msg").textContent = "";
+  $("clear-msg").textContent = "";
+  $("act-msg").textContent = "";
+  $("theme-msg").textContent = "";
+  $("about-msg").textContent = "";
+  updateThemeButtons();
+  $("dlg-settings").showModal();
 });
 
 // ---------- Settings: connection, guide, prompts and history (Android parity) ----------
 $("btn-copy-url").addEventListener("click", async () => {
   try {
     await navigator.clipboard.writeText($("set-url").value);
-    $("guide-msg").textContent = "Address copied.";
+    $("conn-msg").textContent = "Address copied.";
   } catch {
-    $("guide-msg").textContent = "Could not copy. Select the text and copy it.";
+    $("conn-msg").textContent = "Could not copy. Select the text and copy it.";
   }
 });
 
