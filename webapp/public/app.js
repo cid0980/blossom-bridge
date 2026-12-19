@@ -401,6 +401,12 @@ $("started-prompt").addEventListener("click", (ev) => copyConnection(state.room,
 $("started-arena").addEventListener("click", (ev) =>
   copyConnection(state.room, "prompt", ev.currentTarget, () => window.open("https://arena.ai/", "_blank", "noopener")),
 );
+$("set-open-arena").addEventListener("click", (ev) =>
+  copyConnection(state.room, "prompt", ev.currentTarget, () => window.open("https://arena.ai/", "_blank", "noopener")),
+);
+$("dc-arena").addEventListener("click", (ev) =>
+  copyConnection(state.room, "prompt", ev.currentTarget, () => window.open("https://arena.ai/", "_blank", "noopener")),
+);
 
 // ---------- Notifications (browser) ----------
 const NT_CHATS = [0, 1, 2, 3];
