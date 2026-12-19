@@ -74,7 +74,8 @@ code, pre { font-family: var(--mono); font-size: 14px; }
 #chat-head::before { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, rgba(24, 14, 28, 0.62), rgba(24, 14, 28, 0.38)); pointer-events: none; }
 #chat-head > * { position: relative; z-index: 1; }
 #chat-head h2, #chat-head p { color: #fff; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.45); }
-#chat-head .head-actions button { background: rgba(255, 255, 255, 0.92); }
+#chat-head .head-actions button { background: rgba(24, 14, 22, 0.5); color: #fff; border-color: rgba(255, 255, 255, 0.4); text-shadow: none; backdrop-filter: blur(6px); }
+#chat-head .head-actions button:hover { background: rgba(24, 14, 22, 0.68); }
 #room-avatar { width: 42px; height: 42px; border-radius: 50%; object-fit: cover; border: 2px solid rgba(255, 255, 255, 0.75); flex: none; }
 #task-art { width: 44px; height: 44px; object-fit: cover; border-radius: 10px; flex: none; }
 #task-bar { display: flex; gap: 10px; align-items: center; }
