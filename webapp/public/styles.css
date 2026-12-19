@@ -1,30 +1,31 @@
 :root {
-  --bg: #f7f4f6; --surface: #ffffff; --surface-2: #f3edf1; --border: #e7dfe4;
-  --text: #241a20; --muted: #7a6b73; --accent: #b83a6b; --accent-ink: #ffffff;
-  --user: #f3d3df; --agent: #ffffff; --danger: #b3261e; --focus: #6b2d5c;
+  /* Colours taken straight from the Android app's Palette. */
+  --bg: #fff5f8; --bg-end: #fce8ee; --surface: #ffffff; --surface-2: #fde6ec; --border: #f3d0d9;
+  --text: #3a2b30; --muted: #846670; --accent: #c6506b; --accent-ink: #ffffff;
+  --user: #d05874; --user-end: #ba4662; --agent: #ffffff; --danger: #e57373; --focus: #c6506b;
   --you: #673b74; --a1: #93414b; --a2: #225d6b; --a3: #645800;
-  --sh1: 0 1px 2px rgba(46, 16, 34, 0.07);
-  --sh2: 0 12px 32px rgba(46, 16, 34, 0.14);
-  --grad: linear-gradient(135deg, #c2477a, #9a3d92);
+  --sh1: 0 1px 2px rgba(58, 43, 48, 0.08);
+  --sh2: 0 12px 32px rgba(58, 43, 48, 0.16);
+  --grad: linear-gradient(135deg, #c6506b, #a84a63);
   --radius: 16px; --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Ubuntu, Cantarell, sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace;
   color-scheme: light dark;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #16111c; --surface: #201828; --surface-2: #2a2134; --border: #362b45;
-    --text: #efe9f3; --muted: #a99ab6; --accent: #eb8fb4; --accent-ink: #201828;
-    --user: #55304d; --agent: #241c2e; --danger: #ff8a80; --focus: #f2d3e2;
+    --bg: #1e171a; --bg-end: #251b1f; --surface: #2e2428; --surface-2: #3c2c32; --border: #48373d;
+    --text: #f8edf0; --muted: #c2a9b1; --accent: #f09bb0; --accent-ink: #2a1a20;
+    --user: #ac4661; --user-end: #923850; --agent: #2e2428; --danger: #e57373; --focus: #f09bb0;
     --you: #f0b9d0; --a1: #ffb8a9; --a2: #90d2df; --a3: #edcf7e;
     --sh1: 0 1px 2px rgba(0, 0, 0, 0.35);
     --sh2: 0 12px 32px rgba(0, 0, 0, 0.45);
-    --grad: linear-gradient(135deg, #d1588f, #a95bb0);
+    --grad: linear-gradient(135deg, #f09bb0, #d97f97);
   }
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { height: 100%; margin: 0; }
-body { background: var(--bg); color: var(--text); font: 16px/1.45 var(--font); -webkit-text-size-adjust: 100%; }
+body { background: linear-gradient(180deg, var(--bg), var(--bg-end)) fixed; color: var(--text); font: 16px/1.45 var(--font); -webkit-text-size-adjust: 100%; }
 button, input, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; border: 1px solid var(--border); background: var(--surface); border-radius: 12px; padding: 8px 16px; min-height: 44px; box-shadow: var(--sh1); transition: transform 0.12s ease, box-shadow 0.15s ease, background 0.15s ease, filter 0.15s ease; }
 button:hover { background: var(--surface-2); transform: translateY(-1px); }
@@ -85,15 +86,16 @@ code, pre { font-family: var(--mono); font-size: 14px; }
 #messages { flex: 1; overflow-y: auto; padding: 16px; overscroll-behavior: contain; }
 #btn-older { display: block; margin: 0 auto 12px; }
 .msg { max-width: min(720px, 90%); margin: 0 0 10px; padding: 8px 0; border-radius: var(--radius); border: 1px solid transparent; background: transparent; overflow-wrap: anywhere; font-size: var(--msg-size, 16px); }
-.msg.user { margin-left: auto; background: var(--user); border-color: transparent; padding: 10px 14px; border-radius: 16px 16px 6px 16px; box-shadow: var(--sh1); }
+.msg.user { margin-left: auto; background: linear-gradient(135deg, var(--user), var(--user-end)); border-color: transparent; padding: 10px 14px; border-radius: 16px 16px 6px 16px; box-shadow: var(--sh1); color: #ffffff; }
 html.bubbles .msg.agent { background: var(--agent); border-color: var(--border); padding: 10px 14px; border-radius: 16px 16px 16px 6px; box-shadow: var(--sh1); }
 .msg .meta { font-size: 12px; color: var(--muted); display: flex; gap: 8px; align-items: center; margin-bottom: 2px; }
 .msg .meta button { font-size: 12px; }
 .msg p { margin: 4px 0; white-space: pre-wrap; }
 .msg h4 { margin: 6px 0 2px; font-size: 16px; }
 .msg ul, .msg ol { margin: 4px 0; padding-left: 22px; }
-.msg pre { position: relative; background: var(--surface-2); border-radius: 8px; padding: 10px; overflow-x: auto; margin: 6px 0; white-space: pre; }
-.msg pre button { position: absolute; top: 4px; right: 4px; min-height: 0; padding: 2px 8px; font-size: 12px; }
+.msg pre { position: relative; background: #2e2429; color: #f6ecef; border-radius: 8px; padding: 10px; overflow-x: auto; margin: 6px 0; white-space: pre; }
+.msg pre button { position: absolute; top: 4px; right: 4px; min-height: 0; padding: 2px 8px; font-size: 12px; background: #42353b; color: #f6ecef; border-color: #42353b; box-shadow: none; }
+.msg pre button:hover { background: #4e3f46; }
 .msg :not(pre) > code { background: var(--surface-2); padding: 1px 4px; border-radius: 4px; }
 .msg a { color: var(--accent); }
 .quote { border-left: 3px solid var(--accent); padding: 2px 8px; margin: 2px 0 6px; font-size: 13px; color: var(--muted); cursor: pointer; background: none; border-top: 0; border-right: 0; border-bottom: 0; border-radius: 0; display: block; text-align: left; min-height: 0; width: 100%; }
@@ -156,8 +158,9 @@ dialog::backdrop { background: rgb(22 12 20 / 0.55); backdrop-filter: blur(3px);
 #urgent-toggle[aria-pressed="true"] { background: var(--danger); border-color: var(--danger); color: #fff; }
 .msg.urgent { border-left: 4px solid var(--danger); padding-left: 8px; }
 .urgent-label { color: var(--danger); font-weight: 700; text-transform: uppercase; }
-.msg.search-hit { outline: 2px solid var(--accent); outline-offset: 2px; }
+.msg.search-hit { outline: 2px solid #ffb042; outline-offset: 2px; }
 .msg.search-current { outline-width: 4px; }
+mark { background: #ffe496; color: #3a2b30; border-radius: 4px; padding: 0 2px; }
 #prompts-panel { max-height: 45dvh; overflow-y: auto; padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--border); background: var(--surface-2); }
 .panel-head { align-items: center; justify-content: space-between; }
 #prompt-editor { margin-top: 10px; }
@@ -195,23 +198,23 @@ dialog::backdrop { background: rgb(22 12 20 / 0.55); backdrop-filter: blur(3px);
 
 /* Theme choice: follow system (default) or force one on this device */
 html.theme-dark {
-  --bg: #16111c; --surface: #201828; --surface-2: #2a2134; --border: #362b45;
-  --text: #efe9f3; --muted: #a99ab6; --accent: #eb8fb4; --accent-ink: #201828;
-  --user: #55304d; --agent: #241c2e; --danger: #ff8a80; --focus: #f2d3e2;
+  --bg: #1e171a; --bg-end: #251b1f; --surface: #2e2428; --surface-2: #3c2c32; --border: #48373d;
+  --text: #f8edf0; --muted: #c2a9b1; --accent: #f09bb0; --accent-ink: #2a1a20;
+  --user: #ac4661; --user-end: #923850; --agent: #2e2428; --danger: #e57373; --focus: #f09bb0;
   --you: #f0b9d0; --a1: #ffb8a9; --a2: #90d2df; --a3: #edcf7e;
   --sh1: 0 1px 2px rgba(0, 0, 0, 0.35);
   --sh2: 0 12px 32px rgba(0, 0, 0, 0.45);
-  --grad: linear-gradient(135deg, #d1588f, #a95bb0);
+  --grad: linear-gradient(135deg, #f09bb0, #d97f97);
   color-scheme: dark;
 }
 html.theme-light {
-  --bg: #f7f4f6; --surface: #ffffff; --surface-2: #f3edf1; --border: #e7dfe4;
-  --text: #241a20; --muted: #7a6b73; --accent: #b83a6b; --accent-ink: #ffffff;
-  --user: #f3d3df; --agent: #ffffff; --danger: #b3261e; --focus: #6b2d5c;
+  --bg: #fff5f8; --bg-end: #fce8ee; --surface: #ffffff; --surface-2: #fde6ec; --border: #f3d0d9;
+  --text: #3a2b30; --muted: #846670; --accent: #c6506b; --accent-ink: #ffffff;
+  --user: #d05874; --user-end: #ba4662; --agent: #ffffff; --danger: #e57373; --focus: #c6506b;
   --you: #673b74; --a1: #93414b; --a2: #225d6b; --a3: #645800;
-  --sh1: 0 1px 2px rgba(46, 16, 34, 0.07);
-  --sh2: 0 12px 32px rgba(46, 16, 34, 0.14);
-  --grad: linear-gradient(135deg, #c2477a, #9a3d92);
+  --sh1: 0 1px 2px rgba(58, 43, 48, 0.08);
+  --sh2: 0 12px 32px rgba(58, 43, 48, 0.16);
+  --grad: linear-gradient(135deg, #c6506b, #a84a63);
   color-scheme: light;
 }
 

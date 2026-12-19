@@ -1,5 +1,5 @@
 // Caches the app shell only. API responses (chat content) are never cached.
-const CACHE = "blossom-shell-v1";
+const CACHE = "blossom-shell-v2";
 const SHELL = ["/", "/index.html", "/styles.css", "/app.js", "/manifest.webmanifest", "/icon.svg", "/icon-192.png", "/icon-512.png"];
 
 self.addEventListener("install", (e) => {
@@ -24,9 +24,9 @@ self.addEventListener("fetch", (e) => {
     e.respondWith(fetch(e.request).catch(() => caches.match("/index.html")));
     return;
   }
-  // Network first so updates arrive; fall back to the cached shell offline.
+  // Network first — and always revalidate — so a refresh really shows the new version.
   e.respondWith(
-    fetch(e.request)
+    fetch(e.request, { cache: "no-cache" })
       .then((res) => {
         if (res.ok && (SHELL.includes(url.pathname) || url.pathname.startsWith("/art/"))) {
           const copy = res.clone();
